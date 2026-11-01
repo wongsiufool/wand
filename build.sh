@@ -1,73 +1,53 @@
 #!/bin/bash
 
-# Build script for Wand
+# Build script for Wand — a thin wrapper around SwiftPM (Package.swift is the only source list).
+# Produces a universal (arm64 + x86_64) release binary at ./Wand, which create_app_bundle.sh
+# and create_dmg.sh pick up.
 # Make sure Xcode Command Line Tools are installed: xcode-select --install
 
-set -e
+set -euo pipefail
 
-echo "Building Wand..."
+cd "$(dirname "$0")"
 
-SWIFT_FILES=(
-    "main.swift"
-    "SiriRemoteApp.swift"
-    "MenuBarManager.swift"
-    "RemotePanelController.swift"
-    "PairingGuideController.swift"
-    "RemoteDetector.swift"
-    "RemoteInputHandler.swift"
-    "CursorController.swift"
-    "MediaKeyInterceptor.swift"
-    "TouchHandler.swift"
-    "SystemVolume.swift"
-)
+REQUIRED_ARCHS=(arm64 x86_64)
+SWIFT_FLAGS=(-c release)
+for arch in "${REQUIRED_ARCHS[@]}"; do
+    SWIFT_FLAGS+=(--arch "$arch")
+done
 
-# Find SDK path
-SDK_PATH=$(xcrun --show-sdk-path --sdk macosx 2>/dev/null || echo "")
-
-if [ -z "$SDK_PATH" ]; then
+if ! xcrun --show-sdk-path --sdk macosx >/dev/null 2>&1; then
     echo "Error: macOS SDK not found. Please install Xcode Command Line Tools:"
     echo "  xcode-select --install"
     exit 1
 fi
 
-echo "Using SDK: $SDK_PATH"
+echo "Building Wand (release, ${REQUIRED_ARCHS[*]})..."
+swift build "${SWIFT_FLAGS[@]}"
 
-# Detect architecture
-ARCH=$(uname -m)
-if [ "$ARCH" == "arm64" ]; then
-    TARGET="arm64-apple-macosx11.0"
-else
-    TARGET="x86_64-apple-macosx11.0"
-fi
-
-echo "Building for: $TARGET"
-
-# Build
-swiftc \
-    -sdk "$SDK_PATH" \
-    -target "$TARGET" \
-    -o Wand \
-    "${SWIFT_FILES[@]}" \
-    -import-objc-header SiriRemote-Bridging-Header.h \
-    -F /System/Library/PrivateFrameworks \
-    -framework IOKit \
-    -framework CoreGraphics \
-    -framework AudioToolbox \
-    -framework Carbon \
-    -framework AppKit \
-    -framework MultitouchSupport
-
-if [ $? -eq 0 ]; then
-    echo ""
-    echo "✓ Build successful!"
-    echo ""
-    echo "To create a proper macOS app bundle, run:"
-    echo "  ./create_app_bundle.sh"
-    echo ""
-    echo "Or run directly with:"
-    echo "  ./Wand"
-else
-    echo ""
-    echo "✗ Build failed!"
+BIN_DIR=$(swift build "${SWIFT_FLAGS[@]}" --show-bin-path)
+PRODUCT="$BIN_DIR/Wand"
+if [ ! -f "$PRODUCT" ]; then
+    echo "✗ Build failed: $PRODUCT not found"
     exit 1
 fi
+
+rm -f Wand
+cp "$PRODUCT" Wand
+
+# Verify the binary is really universal — a silently thin binary would break Intel users.
+ARCHS=$(lipo -archs Wand)
+for arch in "${REQUIRED_ARCHS[@]}"; do
+    if [[ " $ARCHS " != *" $arch "* ]]; then
+        echo "✗ Build failed: ./Wand is missing the $arch slice (has: $ARCHS)"
+        exit 1
+    fi
+done
+
+echo ""
+echo "✓ Build successful! ./Wand ($ARCHS)"
+echo ""
+echo "To create a proper macOS app bundle, run:"
+echo "  ./create_app_bundle.sh"
+echo ""
+echo "Or run directly with:"
+echo "  ./Wand"

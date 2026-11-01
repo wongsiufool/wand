@@ -7,6 +7,7 @@
 
 import AppKit
 import Carbon.HIToolbox
+import WandCore
 
 /// Shared localization shorthand — used across the menu bar, panel, and model names.
 func tr(_ key: String) -> String {
@@ -24,47 +25,8 @@ struct LearnedShortcut: Codable, Equatable {
 enum TextActionSuffix: String, Codable { case none, space, enter }
 struct TextActionSpec: Codable, Equatable { let text: String; let suffix: TextActionSuffix }
 
-/// Everything an input can trigger, grouped into three families the panel shows as submenus:
-/// function keys, F-keys, and combos — plus the data-backed special actions. The case name is
-/// the persisted rawValue (terse, stable); pre-reorg saved strings migrate via `parse`.
-/// `learnedShortcut` / `customText` / `openApp` are placeholders whose data lives in a side
-/// table keyed by `MappingTarget.storageKey`, so they only appear once configured.
-enum RemoteAction: String, CaseIterable {
-    // 第 1 类 · 单一功能键
-    case enter, tab, space, backspace, delete
-    case esc, up, down, left, right
-    case leftCtrl, rightCtrl, leftCmd, rightCmd, leftOpt, rightOpt, leftShift, rightShift, fn
-    case leftClick, rightClick
-    case cursorUp, cursorDown, cursorLeft, cursorRight   // nudge the mouse cursor（方向环默认动作）
-    case pageUp, pageDown
-    // 第 2 类 · F 键
-    case f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12
-    // 第 3 类 · 组合键（learnedShortcut = 自定义组合，兜底）
-    case cmdC, cmdV, cmdX, cmdZ, cmdShiftZ, cmdA, cmdS, cmdW, cmdF, ctrlC, shiftTab
-    case cmdF1, cmdF2, cmdF3, cmdF4, cmdF5, cmdF6, cmdF7, cmdF8, cmdF9, cmdF10, cmdF11, cmdF12
-    case learnedShortcut
-    // 特殊功能
-    case customText, openApp, none
-
-    enum Category { case functionKey, fKey, combo, special }
-
-    var category: Category {
-        switch self {
-        case .enter, .tab, .space, .backspace, .delete, .esc, .up, .down, .left, .right,
-             .leftCtrl, .rightCtrl, .leftCmd, .rightCmd, .leftOpt, .rightOpt, .leftShift, .rightShift, .fn,
-             .leftClick, .rightClick, .cursorUp, .cursorDown, .cursorLeft, .cursorRight,
-             .pageUp, .pageDown:
-            return .functionKey
-        case .f1, .f2, .f3, .f4, .f5, .f6, .f7, .f8, .f9, .f10, .f11, .f12:
-            return .fKey
-        case .cmdC, .cmdV, .cmdX, .cmdZ, .cmdShiftZ, .cmdA, .cmdS, .cmdW, .cmdF, .ctrlC, .shiftTab, .learnedShortcut,
-             .cmdF1, .cmdF2, .cmdF3, .cmdF4, .cmdF5, .cmdF6, .cmdF7, .cmdF8, .cmdF9, .cmdF10, .cmdF11, .cmdF12:
-            return .combo
-        case .customText, .openApp, .none:
-            return .special
-        }
-    }
-
+/// Localized menu/panel title; the case set and persistence live in WandCore.
+extension RemoteAction {
     var displayTitle: String {
         switch self {
         case .enter: return "Enter"
@@ -124,52 +86,6 @@ enum RemoteAction: String, CaseIterable {
         case .customText: return tr("action.customText")
         case .openApp: return tr("action.openApp")
         case .none: return tr("action.none")
-        }
-    }
-
-    /// Parse a persisted rawValue, migrating the pre-reorg strings (buttons, swipes, double-clicks).
-    /// Removed actions (slash commands, Open Remote Panel) map to nil so they simply drop out.
-    static func parse(_ raw: String) -> RemoteAction? {
-        RemoteAction(rawValue: raw) ?? legacyMap[raw]
-    }
-
-    private static let legacyMap: [String: RemoteAction] = [
-        "Enter: Submit prompt": .enter,
-        "Tab: Autocomplete / Accept suggestion": .tab,
-        "Up: Navigate Up": .up,
-        "Down: Navigate Down": .down,
-        "Left: Navigate Left": .left,
-        "Right: Navigate Right": .right,
-        "Esc: Navigate Back": .esc,
-        "Control + C: Cancel Prompt": .ctrlC,
-        "Mode Switching (Shift + Tab)": .shiftTab,
-        "Space: Claude Voice Dictation": .space,
-        "Fn: WeChat / 3rd-party Voice Input": .fn,
-        "Left Control": .leftCtrl,
-        "Right Control": .rightCtrl,
-        "Left Command": .leftCmd,
-        "Right Command: 3rd-party Voice Dictation": .rightCmd,
-        "Left Shift": .leftShift,
-        "Right Shift": .rightShift,
-        "Right Option: 3rd-party Voice Dictation": .rightOpt,
-        "Learned Keyboard Shortcut": .learnedShortcut,
-        "Custom Text or Command": .customText,
-        "Mouse Click": .leftClick,
-        "None": .none,
-    ]
-}
-
-/// An input a mapping can be bound to. `storageKey` indexes the side tables that hold the
-/// data for `learnedShortcut` / `customText` / `openApp`; the string form is what the HID
-/// path already passes around, so both binding kinds share one namespace.
-enum MappingTarget: Hashable {
-    case button(String)
-    case doubleClick(String)
-
-    var storageKey: String {
-        switch self {
-        case .button(let key):      return key
-        case .doubleClick(let key): return "double:\(key)"
         }
     }
 }
@@ -341,42 +257,11 @@ class MenuBarManager {
     }
 
     private func loadMappings() {
-        let defaultMappings: [String: RemoteAction] = [
-            "playPause": .enter,
-            "menu": .esc,
-            "select": .leftClick,
-            "volumeUp": .up,
-            "volumeDown": .down,
-            "siri": .space,
-            "tv": .ctrlC,
-            "power": .none,
-            "mute": .none,
-            // 方向环点击默认平移光标；在面板里可改绑任意动作
-            "dpadUp": .cursorUp,
-            "dpadDown": .cursorDown,
-            "dpadLeft": .cursorLeft,
-            "dpadRight": .cursorRight
-        ]
-
-        if let saved = UserDefaults.standard.dictionary(forKey: "buttonMappings") as? [String: String] {
-            // parse migrates pre-reorg rawValues; unrecognized (removed) actions drop out.
-            for (button, actionRaw) in saved {
-                if let action = RemoteAction.parse(actionRaw) {
-                    buttonMappings[button] = action
-                }
-            }
-            for (button, action) in defaultMappings where buttonMappings[button] == nil {
-                buttonMappings[button] = action
-            }
-            // "select" is hard-wired to click/drag in the HID handler and locked in the panel;
-            // any other persisted value (e.g. a pre-reorg default that was never effective)
-            // is dead data — normalize so storage matches actual behavior.
-            buttonMappings["select"] = .leftClick
-            saveMappings()   // persist the migrated rawValues in the new form
-        } else {
-            buttonMappings = defaultMappings
-            saveMappings()
-        }
+        // Resolution rules (legacy migration, drop unknown, backfill defaults, force select)
+        // live in WandCore.MappingResolver; this side only does the UserDefaults I/O.
+        let saved = UserDefaults.standard.dictionary(forKey: "buttonMappings") as? [String: String]
+        buttonMappings = MappingResolver.resolveButtonMappings(saved: saved)
+        saveMappings()   // persist the migrated rawValues in the new form
     }
     
     private func saveMappings() {
@@ -400,7 +285,7 @@ class MenuBarManager {
 
     private func loadDoubleClickMappings() {
         guard let saved = UserDefaults.standard.dictionary(forKey: "doubleClickMappings") as? [String: String] else { return }
-        for (button, raw) in saved { if let action = RemoteAction.parse(raw) { doubleClickMappings[button] = action } }
+        doubleClickMappings = MappingResolver.resolveDoubleClickMappings(saved: saved)
         saveDoubleClickMappings()   // converge migrated rawValues to the new form
     }
 
@@ -613,13 +498,7 @@ class MenuBarManager {
     }
 
     func resetMappingsToDefaults() {
-        buttonMappings = [
-            "playPause": .enter, "menu": .esc, "select": .leftClick,
-            "volumeUp": .up, "volumeDown": .down, "siri": .space,
-            "tv": .ctrlC, "power": .none, "mute": .none,
-            "dpadUp": .cursorUp, "dpadDown": .cursorDown,
-            "dpadLeft": .cursorLeft, "dpadRight": .cursorRight
-        ]
+        buttonMappings = MappingResolver.defaultButtonMappings
         // Also clear double-click bindings and every side table, or stale learned shortcuts /
         // text / app bindings would survive a "reset to defaults".
         doubleClickMappings = [:]

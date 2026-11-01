@@ -5,7 +5,8 @@
 | 版本 | v0.2（已经 Codex 审计并回填） |
 | 日期 | 2026-11-01 |
 | 基线代码 | `e5bbbec`（Wand 0.2.0） |
-| 状态 | 支持边界已决策（11.1）；其余待决问题见 11.2 |
+| 状态 | 支持边界已决策（11.1）；第 0 步工程基础已完成（见 6.1）；其余待决问题见 11.2 |
+| 路径说明 | 第 0 步起 App 源码移到 `Sources/Wand/`。本文行号以基线 `e5bbbec` 为准，文件名省略目录 |
 | 审计报告 | [docs/audit/codex-audit-2026-11-01.md](audit/codex-audit-2026-11-01.md) |
 
 ## 1. 背景
@@ -163,6 +164,8 @@ Wand 是一个 macOS 菜单栏应用，把 Apple Siri Remote（A1513/A1962、A25
 | NEW-22 | P1 | 应用扫描在主线程同步执行（打开选择器、绘制 openApp 标签时），阻塞输入；缓存不刷新 | `MenuBarManager.swift:190-213` | 已确认 |
 | NEW-23 | P2 | README 仍宣称已删除的“四方向滑动手势映射”与可映射的中心键 | `README.md:18,22`、`README_CN.md:18,22` | 已确认 |
 | NEW-24 | P1 | `/tmp` 固定日志路径无符号链接防护 | `RemoteDetector.swift:32-38` | 已确认，并入 SEC-02 |
+| NEW-25 | P1 | 型号识别认 0x0315（A2854），但设备匹配表 `knownProductIDs` 没有 0x0315，这类遥控器不会被识别为已连接 | `WandCore/AppleRemoteModel.swift`（原 `RemoteDetector.swift:18-25,56-59`） | 第 0 步发现；测试已记录现状，待真机确认 0x0315 是否真实存在后修 |
+| NEW-26 | P2 | `findAndStartDevice` 直接调用 weak_import 的 `MTDeviceIsBuiltIn`，未判空；某系统缺该符号时会崩溃 | `TouchHandler.swift:160` | 第 0 步发现；随 BUG-02 一起改 |
 
 ## 6. 发布与工程化
 
@@ -200,9 +203,29 @@ Wand 是一个 macOS 菜单栏应用，把 Apple Siri Remote（A1513/A1962、A25
 - **需求**：GitHub Actions 在 macOS runner 上执行编译 + 测试；设为 required check，未通过不得合并。
 - **验收**：故意提交一个失败测试的 PR，确认无法合并。
 
-### ENG-05 目录结构 · P2
+### ENG-05 目录结构 · P2 · 源码部分已完成（第 0 步）
 
 - **需求**：源码移到 `Sources/Wand/`，脚本移到 `scripts/`，资源移到 `Resources/`。
+
+### 6.1 第 0 步完成记录（2026-11-01）
+
+| 需求 | 状态 | 说明 |
+|---|---|---|
+| ENG-01 | **完成** | `Package.swift` 为唯一源文件清单：`Sources/Wand`（App）、`Sources/WandCore`（纯逻辑库）、`Sources/CMultitouchSupport`（私有框架头的 Clang 模块，取代 bridging header）、`Tests/WandCoreTests`。`swift build` 无警告 |
+| ENG-02 | **构建完成，真机待验** | `build.sh` 改为 `swift build -c release --arch arm64 --arch x86_64`，用 `lipo -archs` 校验两个切片，缺一即失败；两个切片均链接 MultitouchSupport，`minos 11.0`。Intel 真机回归、签名与公证覆盖两个切片待发布时验证 |
+| ENG-03 | **起步** | 29 个 XCTest 用例，覆盖 RemoteAction 解析与迁移、型号识别、HID 按键表、映射解析；热构建约 0.7 秒。其余模块（单击/双击、轻点、音量状态机、输入去重）随第一批修复抽出并补测试 |
+| ENG-04 | **workflow 已加，未启用为必过检查** | `.github/workflows/ci.yml`：macos-latest，构建 universal 并跑 `swift test`。推送后需在 GitHub 分支保护里设为 required check，并用一个故意失败的 PR 验收 |
+| ENG-05 | 部分 | 源码已移入 `Sources/`；脚本、资源未移动 |
+
+**注意：编译优化级别变了。** 旧 `build.sh` 直接调 `swiftc` 不带 `-O`（相当于 debug），现在是 release（`-O`）。逻辑不变，但触控、双击窗口、seize 延迟等时序敏感路径需真机回归一次。
+
+**硬件探测日志**（只记录、不改逻辑，日志前缀统一为 `🔬 probe`，查看：`grep '🔬 probe' /tmp/wand.log`）：
+
+- BUG-02：每个多点触控设备的 isBuiltIn、isOpaqueSurface、familyID、driverType、传感器尺寸、deviceID，以及最终选中了哪台、为什么。
+- NEW-04：连接后被吞掉的第一次按键（按钮名、page、usage）。
+- FEAT-07 / NEW-01：每个 HID 接口连接时的 Product、VendorID、ProductID、LocationID、SerialNumber、Transport、UniqueID、PhysicalDeviceUniqueID、BatteryPercent，以及向上 12 层父节点里所有含 battery 的键。
+
+真机探测步骤：连接遥控器（有 Magic Trackpad 的话同时连上）→ 断开再连一次 → 连接后按一次任意键 → 导出上面的 grep 结果。
 
 ## 7. 架构整理
 

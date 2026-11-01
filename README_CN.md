@@ -49,10 +49,11 @@ Wand 是一个 macOS 菜单栏应用:配对你手上已有的 Siri Remote,把它
 ## 构建
 
 ```bash
-./build.sh                # 编译（链接私有 MultitouchSupport 框架）
+./build.sh                # 经 SwiftPM 发布构建：在 ./Wand 产出 arm64 + x86_64 通用二进制
 ./create_app_bundle.sh    # 打包 + ad-hoc 签名 Wand.app
 ./create_dmg.sh           # 完整分发包：Developer ID 签名 + DMG
 NOTARY_PROFILE=<profile> ./create_dmg.sh   # + 公证与钉票据（正式发布）
+swift test                # 单元测试（纯逻辑，位于 Sources/WandCore）
 ```
 
 `create_dmg.sh` 会自动探测钥匙串中的 Developer ID 证书,没有则降级为 ad-hoc 签名并给出警告。公证凭据的一次性配置见脚本头部注释。

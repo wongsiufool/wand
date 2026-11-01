@@ -9,6 +9,7 @@ import Foundation
 import CoreGraphics
 import AppKit
 import Darwin
+import CMultitouchSupport
 
 private func touchCallback(device: MTDevice?,
                            touches: UnsafeMutablePointer<MTTouch>?,
@@ -42,6 +43,8 @@ class TouchHandler {
     
     private let cursorController: CursorController
     private var device: MTDevice?
+    /// Last BUG-02 probe output, to avoid re-logging an unchanged device inventory.
+    fileprivate var lastMTProbeSummary: String?
     private var reconnectTimer: Timer?
     private var fastReconnectTimer: Timer?
     private var wakeObserver: NSObjectProtocol?
@@ -159,16 +162,21 @@ class TouchHandler {
         // Find non-built-in device (Siri Remote)
         for dev in deviceList {
             if !MTDeviceIsBuiltIn(dev) {
+                probeMTDevices(deviceList, selected: dev, reason: "first non-built-in")
                 startDevice(dev)
                 return
             }
         }
         // Fallback: use second device if available
         if deviceList.count > 1 {
+            probeMTDevices(deviceList, selected: deviceList[1], reason: "fallback index 1")
             startDevice(deviceList[1])
-        } else if device != nil {
-            // Clear stale ref so next checkAndReconnect will retry when the remote reappears in the list.
-            stopDevice()
+        } else {
+            probeMTDevices(deviceList, selected: nil, reason: "none")
+            if device != nil {
+                // Clear stale ref so next checkAndReconnect will retry when the remote reappears in the list.
+                stopDevice()
+            }
         }
     }
     
@@ -388,5 +396,69 @@ class TouchHandler {
         DispatchQueue.main.async { [weak self] in
             self?.cursorController.scroll(deltaX: scrollX, deltaY: scrollY)
         }
+    }
+}
+
+// MARK: - Hardware probe (log only; BUG-02 device identity)
+
+/// Resolved lazily with dlsym so the probe adds no new hard symbol dependencies on the private
+/// framework (a missing symbol on some macOS version must not stop the app from launching).
+private enum MTProbeFns {
+    typealias BoolFn = @convention(c) (UnsafeRawPointer) -> Bool
+    typealias IntOutFn = @convention(c) (UnsafeRawPointer, UnsafeMutablePointer<Int32>) -> OSStatus
+    typealias DimsFn = @convention(c) (UnsafeRawPointer, UnsafeMutablePointer<Int32>, UnsafeMutablePointer<Int32>) -> OSStatus
+    typealias IDFn = @convention(c) (UnsafeRawPointer, UnsafeMutablePointer<UInt64>) -> OSStatus
+
+    private static func sym<T>(_ name: String, as _: T.Type) -> T? {
+        guard let p = dlsym(UnsafeMutableRawPointer(bitPattern: -2), name) else { return nil }   // RTLD_DEFAULT
+        return unsafeBitCast(p, to: T.self)
+    }
+    static let isBuiltIn = sym("MTDeviceIsBuiltIn", as: BoolFn.self)
+    static let isOpaqueSurface = sym("MTDeviceIsOpaqueSurface", as: BoolFn.self)
+    static let getFamilyID = sym("MTDeviceGetFamilyID", as: IntOutFn.self)
+    static let getDriverType = sym("MTDeviceGetDriverType", as: IntOutFn.self)
+    static let getSensorSurfaceDimensions = sym("MTDeviceGetSensorSurfaceDimensions", as: DimsFn.self)
+    static let getDeviceID = sym("MTDeviceGetDeviceID", as: IDFn.self)
+}
+
+extension TouchHandler {
+    fileprivate static func probeDescribe(_ dev: MTDevice) -> String {
+        let ref = UnsafeRawPointer(Unmanaged.passUnretained(dev).toOpaque())
+        func bool(_ fn: MTProbeFns.BoolFn?) -> String { fn.map { $0(ref) ? "true" : "false" } ?? "n/a" }
+        func int(_ fn: MTProbeFns.IntOutFn?) -> String {
+            guard let fn = fn else { return "n/a" }
+            var v: Int32 = 0
+            let st = fn(ref, &v)
+            return st == 0 ? "\(v)" : "err(\(st))"
+        }
+        var dims = "n/a"
+        if let fn = MTProbeFns.getSensorSurfaceDimensions {
+            var w: Int32 = 0, h: Int32 = 0
+            let st = fn(ref, &w, &h)
+            dims = st == 0 ? "\(w)x\(h)" : "err(\(st))"
+        }
+        var deviceID = "n/a"
+        if let fn = MTProbeFns.getDeviceID {
+            var id: UInt64 = 0
+            let st = fn(ref, &id)
+            deviceID = st == 0 ? String(format: "0x%llX", id) : "err(\(st))"
+        }
+        return "isBuiltIn=\(bool(MTProbeFns.isBuiltIn)) isOpaqueSurface=\(bool(MTProbeFns.isOpaqueSurface)) "
+            + "familyID=\(int(MTProbeFns.getFamilyID)) driverType=\(int(MTProbeFns.getDriverType)) "
+            + "sensorSurface=\(dims) deviceID=\(deviceID)"
+    }
+
+    /// Log the MT device inventory and which one was picked. findAndStartDevice runs every 2s
+    /// while disconnected and on every starvation restart, so only log when the result changes.
+    fileprivate func probeMTDevices(_ list: [MTDevice], selected: MTDevice?, reason: String) {
+        let index = selected.flatMap { sel in list.firstIndex { $0 === sel } }
+        var lines = ["MT devices count=\(list.count) selected=\(index.map { "[\($0)]" } ?? "none") (\(reason))"]
+        for (i, dev) in list.enumerated() {
+            lines.append("  [\(i)] \(Self.probeDescribe(dev))")
+        }
+        let summary = lines.joined(separator: "\n")
+        guard summary != lastMTProbeSummary else { return }
+        lastMTProbeSummary = summary
+        rmProbe(summary)
     }
 }

@@ -8,21 +8,12 @@
 import Foundation
 import IOKit
 import IOKit.hid
+import WandCore
 
-enum AppleRemoteModel: String {
-    case a1513, a2540, a2854, unknown
-
+/// Localized display name; the model enum and product-ID table live in WandCore.
+extension AppleRemoteModel {
     /// Localized display name (e.g. "Siri Remote 第三代 A2854" / "Siri Remote 3rd gen A2854").
     var displayName: String { tr("model.\(rawValue)") }
-
-    static func identify(productID: Int) -> AppleRemoteModel {
-        switch productID {
-        case 0x0221, 0x0255, 0x0266, 0x0267, 0x0269: return .a1513
-        case 0x026D, 0x0C4E, 0x030D: return .a2540
-        case 0x0314, 0x0315, 0x0C4F, 0x030E: return .a2854
-        default: return .unknown
-        }
-    }
 }
 
 /// Append diagnostic line to /tmp/wand.log (unified-log redacts NSLog under hardened runtime).
@@ -40,6 +31,12 @@ func rmDebug(_ msg: String) {
     }
 }
 
+/// Hardware probe line (BUG-02 / NEW-01 / NEW-04 / FEAT-07 investigation). Log-only: nothing
+/// reads these back. Grep the log with: grep '🔬 probe' /tmp/wand.log
+func rmProbe(_ msg: String) {
+    rmDebug("🔬 probe \(msg)")
+}
+
 class RemoteDetector {
     private var manager: IOHIDManager?
     private var deviceCallback: ((IOHIDDevice?) -> Void)?
@@ -49,15 +46,13 @@ class RemoteDetector {
     // A single physical Siri Remote may expose multiple HID interfaces, but we only want to process one
     private var processedDeviceKeys: Set<String> = []
     private let processingQueue = DispatchQueue(label: "com.wand.deviceProcessing")
+    /// Registry entry IDs of HID interfaces already probed (main thread only; log dedup only).
+    private var probedEntryIDs: Set<UInt64> = []
     
     private let appleVendorID: Int = 0x004C
     
-    // Known Siri Remote / Apple TV Remote product IDs
-    private let knownProductIDs: [Int] = [
-        0x0221, 0x0255, 0x0266, 0x0267, 0x0269,
-        0x026D, 0x0314, 0x0C4E, 0x0C4F, 0x030D, 0x030E
-    ]
-    
+    // Known Siri Remote / Apple TV Remote product IDs: AppleRemoteModel.knownProductIDs (WandCore)
+
     init(deviceCallback: @escaping (IOHIDDevice?) -> Void) {
         self.deviceCallback = deviceCallback
     }
@@ -136,7 +131,7 @@ class RemoteDetector {
               vendorID == appleVendorID else { return false }
         
         if let productID = IOHIDDeviceGetProperty(device, kIOHIDProductIDKey as CFString) as? Int,
-           knownProductIDs.contains(productID) {
+           AppleRemoteModel.knownProductIDs.contains(productID) {
             return true
         }
         
@@ -150,6 +145,7 @@ class RemoteDetector {
     
     func handleDeviceAdded(_ device: IOHIDDevice) {
         guard isSiriRemote(device) else { return }
+        probeHIDDevice(device)
         
         // Get device properties (safe to read from any thread)
         let vendorID = IOHIDDeviceGetProperty(device, kIOHIDVendorIDKey as CFString) as? Int ?? 0
@@ -193,6 +189,7 @@ class RemoteDetector {
     
     func handleDeviceRemoved(_ device: IOHIDDevice) {
         guard isSiriRemote(device) else { return }
+        if let entryID = Self.registryEntryID(of: device) { probedEntryIDs.remove(entryID) }
         
         // Get device properties (safe to read from any thread)
         let vendorID = IOHIDDeviceGetProperty(device, kIOHIDVendorIDKey as CFString) as? Int ?? 0
@@ -220,6 +217,75 @@ class RemoteDetector {
                 }
             }
         }
+    }
+}
+
+// MARK: - Hardware probe (log only; FEAT-07 battery, NEW-01 device grouping)
+
+extension RemoteDetector {
+    fileprivate static func registryEntryID(of device: IOHIDDevice) -> UInt64? {
+        let service = IOHIDDeviceGetService(device)
+        guard service != IO_OBJECT_NULL else { return nil }
+        var entryID: UInt64 = 0
+        guard IORegistryEntryGetRegistryEntryID(service, &entryID) == KERN_SUCCESS else { return nil }
+        return entryID
+    }
+
+    /// Log the identity / grouping / battery properties of one HID interface, once per
+    /// interface per connection. Pure reads — never opens or modifies the device.
+    fileprivate func probeHIDDevice(_ device: IOHIDDevice) {
+        let entryID = Self.registryEntryID(of: device)
+        if let entryID = entryID {
+            guard !probedEntryIDs.contains(entryID) else { return }
+            probedEntryIDs.insert(entryID)
+        }
+
+        func prop(_ key: String) -> String {
+            guard let value = IOHIDDeviceGetProperty(device, key as CFString) else { return "nil" }
+            if let n = value as? NSNumber, CFGetTypeID(value) == CFNumberGetTypeID() {
+                return "\(n) (0x\(String(n.int64Value, radix: 16, uppercase: true)))"
+            }
+            return "\(value)"
+        }
+        let keys = [kIOHIDProductKey, kIOHIDVendorIDKey, kIOHIDProductIDKey, kIOHIDLocationIDKey,
+                    kIOHIDSerialNumberKey, kIOHIDTransportKey,
+                    kIOHIDPrimaryUsagePageKey, kIOHIDPrimaryUsageKey,
+                    "BatteryPercent", kIOHIDUniqueIDKey, kIOHIDPhysicalDeviceUniqueIDKey]
+        let props = keys.map { "\($0)=\(prop($0))" }.joined(separator: " ")
+        rmProbe("HID connect entryID=\(entryID.map { String(format: "0x%llX", $0) } ?? "nil") \(props)")
+
+        // Battery info usually lives on an ancestor (the Bluetooth device node), not on the
+        // HID interface itself: walk up the service plane and report every key with "battery".
+        let service = IOHIDDeviceGetService(device)
+        guard service != IO_OBJECT_NULL else { return }
+        if let found = IORegistryEntrySearchCFProperty(service, kIOServicePlane, "BatteryPercent" as CFString,
+                                                      kCFAllocatorDefault,
+                                                      IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)) {
+            rmProbe("HID battery search BatteryPercent=\(found)")
+        } else {
+            rmProbe("HID battery search BatteryPercent=nil")
+        }
+        var entry = service
+        IOObjectRetain(entry)
+        for depth in 0..<12 {
+            var name = [CChar](repeating: 0, count: 128)
+            IORegistryEntryGetName(entry, &name)
+            var unmanaged: Unmanaged<CFMutableDictionary>?
+            if IORegistryEntryCreateCFProperties(entry, &unmanaged, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+               let dict = unmanaged?.takeRetainedValue() as? [String: Any] {
+                let battery = dict.filter { $0.key.range(of: "battery", options: .caseInsensitive) != nil }
+                if !battery.isEmpty {
+                    let desc = battery.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+                    rmProbe("HID battery depth=\(depth) node=\(String(cString: name)) \(desc)")
+                }
+            }
+            var parent: io_registry_entry_t = IO_OBJECT_NULL
+            let kr = IORegistryEntryGetParentEntry(entry, kIOServicePlane, &parent)
+            IOObjectRelease(entry)
+            guard kr == KERN_SUCCESS, parent != IO_OBJECT_NULL else { return }
+            entry = parent
+        }
+        IOObjectRelease(entry)
     }
 }
 

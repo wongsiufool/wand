@@ -1,6 +1,6 @@
 # Build artifacts
-Wand
-Wand.app/
+/Wand
+/Wand.app/
 *.dmg
 
 # Xcode

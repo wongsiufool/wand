@@ -49,10 +49,11 @@ A diagnostic log is written to `/tmp/wand.log`.
 ## Building
 
 ```bash
-./build.sh                # compile (links private MultitouchSupport framework)
+./build.sh                # release build via SwiftPM: universal arm64 + x86_64 binary at ./Wand
 ./create_app_bundle.sh    # package + ad-hoc sign Wand.app
 ./create_dmg.sh           # full distributable: Developer ID sign + DMG
 NOTARY_PROFILE=<profile> ./create_dmg.sh   # + notarize & staple (release build)
+swift test                # unit tests (pure logic in Sources/WandCore)
 ```
 
 `create_dmg.sh` auto-detects a Developer ID certificate in your keychain and falls back to ad-hoc signing with a warning. See the script header for notarization credential setup.

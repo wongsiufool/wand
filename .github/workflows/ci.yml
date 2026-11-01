@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain versions
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+
+      - name: Build universal binary (arm64 + x86_64)
+        run: ./build.sh
+
+      - name: Show binary architectures and linked frameworks
+        run: |
+          lipo -archs Wand
+          otool -L Wand | grep -i MultitouchSupport
+
+      - name: Unit tests
+        run: swift test

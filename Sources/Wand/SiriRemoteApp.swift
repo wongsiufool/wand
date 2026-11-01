@@ -10,6 +10,7 @@ import ApplicationServices
 import CoreGraphics
 import Darwin
 import IOKit.hid
+import WandCore
 
 class AppDelegate: NSObject, NSApplicationDelegate {
     

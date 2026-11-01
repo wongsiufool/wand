@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import ApplicationServices
+import WandCore
 
 fileprivate enum PanelSelection: Equatable {
     case button(String)
