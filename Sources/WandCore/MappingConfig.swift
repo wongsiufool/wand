@@ -59,17 +59,26 @@ public struct MappingLayer: Equatable {
     public var textActions: [String: TextActionSpec]
     /// storageKey → bundle identifier.
     public var appActions: [String: String]
+    /// storageKey → trigger mode (FEAT-01); only `.hold` is stored, a missing entry is tap.
+    public var triggerModes: [String: TriggerMode]
 
     public init(buttonMappings: [String: RemoteAction] = MappingResolver.defaultButtonMappings,
                 doubleClickMappings: [String: RemoteAction] = [:],
                 learnedShortcuts: [String: LearnedShortcut] = [:],
                 textActions: [String: TextActionSpec] = [:],
-                appActions: [String: String] = [:]) {
+                appActions: [String: String] = [:],
+                triggerModes: [String: TriggerMode] = [:]) {
         self.buttonMappings = buttonMappings
         self.doubleClickMappings = doubleClickMappings
         self.learnedShortcuts = learnedShortcuts
         self.textActions = textActions
         self.appActions = appActions
+        self.triggerModes = triggerModes.filter { $0.value == .hold }
+    }
+
+    /// The trigger mode of a target (tap unless stored as hold).
+    public func mode(for target: MappingTarget) -> TriggerMode {
+        triggerModes[target.storageKey] ?? .tap
     }
 }
 
@@ -122,6 +131,8 @@ public enum MappingConfigStore {
         public static let learnedShortcuts = "learnedShortcuts"
         public static let textActions = "textActions"
         public static let appActions = "appActions"
+        /// FEAT-01: `[storageKey: "hold"]`. A key of its own, so v1 readers simply ignore it.
+        public static let triggerModes = "triggerModes"
         /// Set once the carry-over from com.mavrick.app has run.
         public static let legacyDomainMigrated = "legacyDomainMigrated"
     }
@@ -178,6 +189,14 @@ public enum MappingConfigStore {
                 .filter { key, value in
                     if value.isEmpty { problems.append("\(Key.appActions)[\(key)]: empty bundle id dropped") }
                     return !value.isEmpty
+                },
+            triggerModes: stringTable(store.object(forKey: Key.triggerModes), table: Key.triggerModes, &problems)
+                .compactMapValues { raw in
+                    guard let mode = TriggerMode(rawValue: raw) else {
+                        problems.append("\(Key.triggerModes): unknown mode \"\(raw)\", dropped")
+                        return nil
+                    }
+                    return mode
                 }
         )
         reportUnknownNewlineModes(store.object(forKey: Key.textActions), &problems)
@@ -296,6 +315,12 @@ public enum MappingConfigStore {
         saveLearnedShortcuts(layer.learnedShortcuts, to: store)
         saveTextActions(layer.textActions, to: store)
         saveAppActions(layer.appActions, to: store)
+        saveTriggerModes(layer.triggerModes, to: store)
+    }
+
+    public static func saveTriggerModes(_ table: [String: TriggerMode], to store: MappingKeyValueStore) {
+        store.set(table.filter { $0.value == .hold }.mapValues(\.rawValue), forKey: Key.triggerModes)
+        stampVersion(store)
     }
 
     public static func saveButtonMappings(_ table: [String: RemoteAction], to store: MappingKeyValueStore) {

@@ -18,6 +18,9 @@ final class PanelDiagramView: NSView {
         var single: String
         var double: String?
         var isEmpty: Bool
+        /// FEAT-01: the click / double click is held ("Hold") or repeated ("Repeat").
+        var singleTag: ActionHold.Tag? = nil
+        var doubleTag: ActionHold.Tag? = nil
     }
 
     var outline: RemoteOutline = .gen23 { didSet { if outline != oldValue { relayout() } } }
@@ -57,8 +60,9 @@ final class PanelDiagramView: NSView {
         NSAccessibility.post(element: self, notification: .layoutChanged)
     }
 
+    /// Labels changed (a hold tag may add or remove a legend entry, so the legend is re-fitted).
     func reload() {
-        needsDisplay = true
+        relayout()
     }
 
     // MARK: Drawing
@@ -231,9 +235,10 @@ final class PanelDiagramView: NSView {
             let row = layout.ringRowFrame(i)
             let label = labelProvider?(key) ?? Label(single: "", double: nil, isEmpty: true)
             let isSel = key == selectedKey
-            let chipWidth = chipSize(label.single).width
+            let chipWidth = chipSize(label.single, tag: label.singleTag).width
             let chip = CGRect(x: row.maxX - chipWidth, y: row.minY, width: chipWidth, height: 22)
-            drawChip(label.single, prefix: nil, in: chip, style: label.isEmpty ? .empty : (isSel ? .selected : .normal))
+            drawChip(label.single, prefix: nil, tag: label.singleTag, in: chip,
+                     style: label.isEmpty ? .empty : (isSel ? .selected : .normal))
             let name = "\(arrows[i]) \(keyName(key))"
             drawString(name, at: CGRect(x: row.minX, y: row.minY + 3, width: chip.minX - row.minX - 6, height: 16), size: 11.5,
                        weight: isSel ? .semibold : .medium, color: isSel ? WandColors.accentText : WandColors.secondaryText, alignRight: true)
@@ -259,26 +264,28 @@ final class PanelDiagramView: NSView {
                    weight: selected ? .semibold : .medium, color: selected ? WandColors.accentText : WandColors.secondaryText,
                    alignRight: alignRight)
         let style: ChipStyle = label.isEmpty ? .empty : (selected ? .selected : .normal)
-        var chips: [(String, String?, ChipStyle)] = [(label.single, nil, style)]
-        if let double = label.double { chips.append((double, tr("trigger.double"), selected ? .selected : .normal)) }
-        var widths = chips.map { chipSize($0.0, prefix: $0.1).width }
+        var chips: [(String, String?, ActionHold.Tag?, ChipStyle)] = [(label.single, nil, label.singleTag, style)]
+        if let double = label.double { chips.append((double, tr("trigger.double"), label.doubleTag, selected ? .selected : .normal)) }
+        var widths = chips.map { chipSize($0.0, prefix: $0.1, tag: $0.2).width }
         let total = widths.reduce(0, +) + CGFloat(widths.count - 1) * 4
         if total > frame.width, widths.count == 2 { widths[1] = max(40, frame.width - widths[0] - 4) }
         var x = alignRight ? frame.maxX - min(frame.width, widths.reduce(0, +) + CGFloat(widths.count - 1) * 4) : frame.minX
         for (i, chip) in chips.enumerated() {
             let rect = CGRect(x: x, y: frame.minY + 20, width: min(widths[i], frame.width), height: 22)
-            drawChip(chip.0, prefix: chip.1, in: rect, style: chip.2)
+            drawChip(chip.0, prefix: chip.1, tag: chip.2, in: rect, style: chip.3)
             x += widths[i] + 4
         }
     }
 
-    private func chipSize(_ text: String, prefix: String? = nil) -> CGSize {
+    private func chipSize(_ text: String, prefix: String? = nil, tag: ActionHold.Tag? = nil) -> CGSize {
         let w = (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]).width
         let p = prefix.map { ($0 as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 10)]).width + 4 } ?? 0
-        return CGSize(width: ceil(w + p + 14), height: 22)
+        let t = tag.map { HoldTagStyle.size(HoldTagStyle.title($0)).width + 5 } ?? 0
+        return CGSize(width: ceil(w + p + t + 14), height: 22)
     }
 
-    private func drawChip(_ text: String, prefix: String?, in rect: CGRect, style: ChipStyle) {
+    /// `tag` (FEAT-01) sits at the chip's trailing end; the action title truncates before it.
+    private func drawChip(_ text: String, prefix: String?, tag: ActionHold.Tag? = nil, in rect: CGRect, style: ChipStyle) {
         let path = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
         switch style {
         case .normal:
@@ -300,10 +307,17 @@ final class PanelDiagramView: NSView {
             (prefix as NSString).draw(at: CGPoint(x: x, y: rect.minY + 5), withAttributes: attrs)
             x += w + 4
         }
+        var textEnd = rect.maxX - 6
+        if let tag = tag {
+            let title = HoldTagStyle.title(tag)
+            let tagX = rect.maxX - 4 - HoldTagStyle.size(title).width
+            HoldTagStyle.draw(title, x: tagX, midY: rect.midY)
+            textEnd = tagX - 5
+        }
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
         let color: NSColor = style == .empty ? WandColors.secondaryText : .labelColor
-        (text as NSString).draw(in: CGRect(x: x, y: rect.minY + 3, width: rect.maxX - x - 6, height: 17),
+        (text as NSString).draw(in: CGRect(x: x, y: rect.minY + 3, width: max(textEnd - x, 0), height: 17),
                                 withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: color,
                                                  .paragraphStyle: paragraph])
     }
@@ -311,30 +325,45 @@ final class PanelDiagramView: NSView {
     private static let legendFont = NSFont.systemFont(ofSize: 11)
     private static let hintFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
 
-    private func legendItems() -> [String] {
-        var parts = [tr("panel.legend.center")]
-        if outline == .gen1 { parts.append(tr("panel.legend.gen1")) }
-        parts.append(tr("panel.legend.keys"))
+    /// One legend entry: text, optionally led by a hold tag; the "too small" hint is bold accent.
+    private struct LegendItem {
+        var text: String
+        var isHint = false
+        var tag: ActionHold.Tag?
+
+        var width: CGFloat {
+            let t = (text as NSString).size(withAttributes: [.font: isHint ? PanelDiagramView.hintFont : PanelDiagramView.legendFont]).width
+            return t + (tag.map { HoldTagStyle.size(HoldTagStyle.title($0)).width + 4 } ?? 0)
+        }
+    }
+
+    private func legendItems() -> [LegendItem] {
+        var parts = [LegendItem(text: tr("panel.legend.center"))]
+        if outline == .gen1 { parts.append(LegendItem(text: tr("panel.legend.gen1"))) }
+        // FEAT-01: the tags are explained once a key uses them.
+        let keys = RemoteGeometry.of(outline).callouts.map(\.key) + RemoteGeometry.ringKeys
+        let tags = Set(keys.compactMap { labelProvider?($0) }.flatMap { [$0.singleTag, $0.doubleTag].compactMap { $0 } })
+        if tags.contains(.hold) { parts.append(LegendItem(text: tr("panel.legend.hold"), tag: .hold)) }
+        if tags.contains(.repeating) { parts.append(LegendItem(text: tr("panel.legend.repeat"), tag: .repeating)) }
+        parts.append(LegendItem(text: tr("panel.legend.keys")))
         return parts
     }
 
     /// The legend split into lines (at most two) that fit `layout`'s width, hint first.
-    private func legendLines(for layout: DiagramLayout, hint: Bool) -> [[(String, Bool)]] {
-        var items: [(String, Bool)] = legendItems().map { ($0, false) }
-        if hint { items.insert((tr("panel.legend.tooSmall"), true), at: 0) }
+    private func legendLines(for layout: DiagramLayout, hint: Bool) -> [[LegendItem]] {
+        var items = legendItems()
+        if hint { items.insert(LegendItem(text: tr("panel.legend.tooSmall"), isHint: true), at: 0) }
         let width = layout.legendFrame.width
-        var lines: [[(String, Bool)]] = [[]]
+        var lines: [[LegendItem]] = [[]]
         var used: CGFloat = 0
         for item in items {
-            let w = (item.0 as NSString).size(withAttributes: [.font: item.1 ? Self.hintFont : Self.legendFont]).width
-                + (lines[lines.count - 1].isEmpty ? 0 : 24)
+            let w = item.width + (lines[lines.count - 1].isEmpty ? 0 : 24)
             if used + w > width, !lines[lines.count - 1].isEmpty, lines.count < 2 {
                 lines.append([])
                 used = 0
             }
             lines[lines.count - 1].append(item)
-            used += (item.0 as NSString).size(withAttributes: [.font: item.1 ? Self.hintFont : Self.legendFont]).width
-                + (lines[lines.count - 1].count > 1 ? 24 : 0)
+            used += item.width + (lines[lines.count - 1].count > 1 ? 24 : 0)
         }
         return lines
     }
@@ -344,11 +373,18 @@ final class PanelDiagramView: NSView {
         for (index, line) in legendLines(for: layout, hint: showsHint).prefix(layout.legendLines).enumerated() {
             var x = frame.minX
             let y = frame.minY + CGFloat(index) * DiagramLayout.legendLineHeight
-            for (text, isHint) in line {
-                let attrs: [NSAttributedString.Key: Any] = [.font: isHint ? Self.hintFont : Self.legendFont,
-                                                            .foregroundColor: isHint ? WandColors.accentText : WandColors.secondaryText]
-                (text as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: attrs)
-                x += (text as NSString).size(withAttributes: attrs).width + 24
+            for item in line {
+                let attrs: [NSAttributedString.Key: Any] = [.font: item.isHint ? Self.hintFont : Self.legendFont,
+                                                            .foregroundColor: item.isHint ? WandColors.accentText : WandColors.secondaryText]
+                let textHeight = (item.text as NSString).size(withAttributes: attrs).height
+                var textX = x
+                if let tag = item.tag {
+                    let title = HoldTagStyle.title(tag)
+                    HoldTagStyle.draw(title, x: x, midY: y + textHeight / 2)
+                    textX += HoldTagStyle.size(title).width + 4
+                }
+                (item.text as NSString).draw(at: CGPoint(x: textX, y: y), withAttributes: attrs)
+                x += item.width + 24
             }
         }
     }
@@ -441,7 +477,8 @@ final class PanelDiagramView: NSView {
                                                   locked: tr("panel.a11y.locked"))
         let items = DiagramAccessibility.items(layout: layout, strings: strings, name: keyName) { [weak self] key in
             let label = self?.labelProvider?(key)
-            return PanelBindingText(single: label?.single ?? "", double: label?.double)
+            return PanelBindingText(single: Self.spoken(label?.single ?? "", tag: label?.singleTag),
+                                    double: label?.double.map { Self.spoken($0, tag: label?.doubleTag) })
         }
         return items.map { item in
             let element = elements[item.key] ?? DiagramKeyElement(key: item.key, owner: self)
@@ -449,6 +486,12 @@ final class PanelDiagramView: NSView {
             element.update(item, in: self)
             return element
         }
+    }
+
+    /// "Right ⌘ (Hold)" for VoiceOver (FEAT-01).
+    static func spoken(_ title: String, tag: ActionHold.Tag?) -> String {
+        guard let tag = tag else { return title }
+        return String(format: tr("panel.a11y.tagged"), title, HoldTagStyle.title(tag))
     }
 
     private func announceSelection() {

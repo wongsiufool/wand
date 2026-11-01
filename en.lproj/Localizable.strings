@@ -383,3 +383,23 @@
 "remote.gen.a2540" = "2nd gen";
 "remote.gen.a2854" = "3rd gen";
 "remote.gen.unknown" = "Unknown model";
+
+/* FEAT-01 hold */
+"mode.tap" = "Tap";
+"mode.hold" = "Hold";
+"mode.repeat" = "Repeat";
+"inspector.mode.a11y" = "Trigger";
+"inspector.mode.unavailable" = "Text and app actions can only be tapped.";
+"inspector.help.hold" = "Keeps %@ pressed while you hold the remote key and releases it when you let go. Good for push-to-talk dictation.";
+"inspector.help.repeat" = "Repeats %@ while you hold the remote key; the delay and rate follow your keyboard settings.";
+"inspector.double.blocked" = "Double-click is unavailable while Click is set to Hold";
+"inspector.double.blocked.detail" = "Hold takes effect on press, so it can't wait for a second press.";
+"inspector.double.blocked.action" = "Switch to Tap and Enable Double Click";
+"learn.suggestHold" = "Hold is recommended for push-to-talk";
+"learn.suggestHold.action" = "Use Hold";
+"panel.legend.hold" = "kept down while pressed";
+"panel.legend.repeat" = "repeats while held";
+"panel.a11y.tagged" = "%1$@ (%2$@)";
+"settings.repeat" = "Hold to Repeat";
+"settings.repeat.detail" = "The delay and rate of Repeat follow your keyboard settings.";
+"settings.repeat.button" = "Keyboard Settings…";

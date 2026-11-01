@@ -20,6 +20,8 @@ public final class InputDoubleClickResolver {
     private struct Key: Hashable {
         let device: DeviceID
         let button: String
+
+        var holdID: InputHoldID { InputHoldID(device: device, button: button) }
     }
 
     private final class Pending {
@@ -40,7 +42,9 @@ public final class InputDoubleClickResolver {
     private let scheduler: InputScheduler
     private var pending: [Key: Pending] = [:]
 
-    public var onFire: ((InputBinding) -> Void)?
+    /// A binding fires, for this press of this button on this remote (FEAT-01: a hold binding
+    /// fired while the button is still down is held until its release).
+    public var onFire: ((InputBinding, InputHoldID) -> Void)?
     /// A parked single click was dropped (binding, reason) — for logging.
     public var onDrop: ((InputBinding, String) -> Void)?
 
@@ -61,14 +65,14 @@ public final class InputDoubleClickResolver {
         if let parked = pending.removeValue(forKey: key) {
             parked.task?.cancel()
             if time - parked.time < interval {
-                onFire?(parked.double)
+                onFire?(parked.double, key.holdID)
                 return
             }
             // Overdue timer (main thread was busy): the first press was a single click.
-            onFire?(parked.single)
+            onFire?(parked.single, key.holdID)
         }
         guard let double else {
-            onFire?(single)
+            onFire?(single, key.holdID)
             return
         }
         let parked = Pending(single: single, double: double, time: time)
@@ -76,7 +80,7 @@ public final class InputDoubleClickResolver {
         parked.task = scheduler.schedule(after: delay) { [weak self, weak parked] in
             guard let self, let parked, self.pending[key] === parked else { return }
             self.pending[key] = nil
-            self.onFire?(parked.single)
+            self.onFire?(parked.single, key.holdID)
         }
         pending[key] = parked
     }

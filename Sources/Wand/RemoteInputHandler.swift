@@ -60,12 +60,23 @@ class RemoteInputHandler {
     private func wirePipelineOutputs() {
         let cursor = cursorController
         pipeline.bindingLookup = { [weak manager = menuBarManager] button in
-            let single = InputBinding(action: manager?.getMapping(for: button) ?? .none, storageKey: button)
+            let single = InputBinding(action: manager?.getMapping(for: button) ?? .none, storageKey: button,
+                                      mode: manager?.triggerMode(for: .button(button)) ?? .tap)
             let doubleAction = manager?.getDoubleClickMapping(for: button) ?? .none
             let double = doubleAction == .none
                 ? nil
-                : InputBinding(action: doubleAction, storageKey: MappingTarget.doubleClick(button).storageKey)
+                : InputBinding(action: doubleAction, storageKey: MappingTarget.doubleClick(button).storageKey,
+                               mode: manager?.triggerMode(for: .doubleClick(button)) ?? .tap)
             return (single, double)
+        }
+        // FEAT-01: held (or repeated) from press to release.
+        pipeline.onHoldBegin = { [weak manager = menuBarManager] binding, holder in
+            rmTrace("🔘 hold begins: \(binding.storageKey) → \(binding.action.rawValue) (\(holder))")
+            manager?.beginHold(binding.action, storageKey: binding.storageKey, holder: holder)
+        }
+        pipeline.onHoldEnd = { [weak manager = menuBarManager] holder in
+            rmTrace("🔘 hold ends: \(holder)")
+            manager?.endHold(holder)
         }
         pipeline.onPerform = { [weak manager = menuBarManager] binding in
             print("🔘 Button pressed: \(binding.storageKey) → \(binding.action.rawValue)")

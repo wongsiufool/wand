@@ -34,6 +34,10 @@ final class ActionExecutor {
     private let keyboardLayout = KeyboardLayoutResolver()
     /// Clicks and cursor nudges go through the cursor controller (click count, cursor cache).
     weak var cursorController: CursorController?
+    /// FEAT-01: what each held press holds down (main thread).
+    private let ledger = HoldLedger()
+    /// FEAT-01: repeats of held direction / paging actions (main thread).
+    private let repeater = HoldRepeater(scheduler: InputMainQueueScheduler())
 
     init() {
         let queue = self.queue
@@ -64,6 +68,59 @@ final class ActionExecutor {
         case .openApp:
             openApp(context.appBundleID)
         }
+    }
+
+    // MARK: Hold (FEAT-01)
+
+    /// A hold binding went down: repeating actions fire now, after the system key-repeat delay
+    /// and then at its rate; others press their keys through the ledger; actions that cannot be
+    /// held tap once.
+    func beginHold(_ action: RemoteAction, context: Context, holder: InputHoldID) {
+        switch ActionHold.capability(action) {
+        case .repeating:
+            repeater.begin(holder, initialDelay: NSEvent.keyRepeatDelay, interval: NSEvent.keyRepeatInterval) { [weak self] in
+                self?.execute(action, context: context)
+            }
+        case .hold:
+            let command = ActionPlanner.command(for: action, resolver: keyboardLayout.resolver,
+                                                shortcut: context.shortcut, text: context.text, newline: context.newline)
+            guard let keys = ActionHold.keys(for: command) else {
+                execute(action, context: context)
+                return
+            }
+            postHoldEvents(ledger.press(holder, keys: keys))
+        case .none:
+            execute(action, context: context)
+        }
+    }
+
+    /// The press ended: stop its repeat and release what it pressed (not the current mapping).
+    func endHold(_ holder: InputHoldID) {
+        repeater.end(holder)
+        postHoldEvents(ledger.release(holder))
+    }
+
+    /// Sleep, quit, a permission change: release everything held, stop every repeat.
+    func releaseAllHolds() {
+        repeater.endAll()
+        postHoldEvents(ledger.releaseAll())
+    }
+
+    /// A held left button goes through the cursor controller like the select key (click count,
+    /// drags while the trackpad moves); keys and the right button are posted as they are.
+    private func postHoldEvents(_ events: [ActionEvent]) {
+        var keys: [ActionEvent] = []
+        for event in events {
+            guard case let .mouse(.left, down, _) = event, let cursor = cursorController else {
+                keys.append(event)
+                continue
+            }
+            post(keys)
+            keys.removeAll()
+            cursor.isDragging = down
+            if down { cursor.mouseDown() } else { cursor.mouseUp() }
+        }
+        post(keys)
     }
 
     /// Post `events` as one unit after everything queued before. Mouse events go to `position`

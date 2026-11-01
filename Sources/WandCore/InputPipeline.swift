@@ -42,6 +42,10 @@ public final class InputPipeline {
     /// Current bindings of a button, read when a press is made.
     public var bindingLookup: BindingLookup = { (InputBinding(action: .none, storageKey: $0), nil) }
     public var onPerform: ((InputBinding) -> Void)?
+    /// FEAT-01: a hold binding went down for this press (held / repeated until `onHoldEnd`).
+    public var onHoldBegin: ((InputBinding, InputHoldID) -> Void)?
+    /// The press holding it ended: its release, a disconnect, or `releaseAllHolds()`.
+    public var onHoldEnd: ((InputHoldID) -> Void)?
     public var onSelectDown: (() -> Void)?
     public var onSelectUp: (() -> Void)?
     public var onClickActiveChanged: ((Bool) -> Void)?
@@ -65,6 +69,8 @@ public final class InputPipeline {
     private var swallowed: Set<DeviceButton> = []
     /// Who holds the select drag and the volume keys.
     private var holds = InputSharedHolds()
+    /// Presses holding a hold binding (FEAT-01), until their release.
+    private var activeHolds: [InputHoldID: InputBinding] = [:]
     /// Remotes between `connectionStarted(device:)` and `remoteDisconnected(device:)`.
     public private(set) var connectedDevices: Set<DeviceID> = []
 
@@ -83,7 +89,7 @@ public final class InputPipeline {
         resolver = InputDoubleClickResolver(interval: configuration.doubleClickInterval, clock: clock, scheduler: scheduler)
         select = InputSelectClickState(hold: configuration.clickActiveHold, scheduler: scheduler)
 
-        resolver.onFire = { [weak self] in self?.onPerform?($0) }
+        resolver.onFire = { [weak self] binding, holder in self?.fire(binding, holder) }
         resolver.onDrop = { [weak self] binding, reason in
             self?.onDebug?("⏱ dropped pending single click \(binding.storageKey) → \(binding.action.rawValue) (\(reason))")
         }
@@ -92,6 +98,27 @@ public final class InputPipeline {
         select.onClickActiveChanged = { [weak self] in self?.onClickActiveChanged?($0) }
         arbiter.onResolve = { [weak self] in self?.onMediaResolved?($0, $1) }
         arbiter.onProbe = { [weak self] in self?.onProbe?($0) }
+    }
+
+    /// A binding fires for a press: a hold binding while its button is still down starts a hold
+    /// (a double click's second press, or a click bypassing the resolver); anything else taps.
+    private func fire(_ binding: InputBinding, _ holder: InputHoldID) {
+        if binding.mode == .hold, dedup.isDown(holder.button, device: holder.device), activeHolds[holder] == nil {
+            activeHolds[holder] = binding
+            onHoldBegin?(binding, holder)
+        } else {
+            onPerform?(binding)
+        }
+    }
+
+    /// Presses holding something right now.
+    public var heldCount: Int { activeHolds.count }
+
+    /// Sleep, quit, a permission change: end every hold (the executor releases its ledger).
+    public func releaseAllHolds() {
+        let holders = activeHolds.keys.sorted { $0.description < $1.description }
+        activeHolds.removeAll()
+        holders.forEach { onHoldEnd?($0) }
     }
 
     public var isRemoteConnected: Bool { arbiter.isRemoteConnected }
@@ -120,6 +147,7 @@ public final class InputPipeline {
         connectFilters.removeAll()
         swallowed.removeAll()
         holds.removeAll()
+        releaseAllHolds()
         connectedDevices.removeAll()
         return ups
     }
@@ -217,8 +245,14 @@ public final class InputPipeline {
                 if holds.press(button, device: event.device) { select.press() }
             } else {
                 let bindings = bindingLookup(button)
-                resolver.press(button: button, device: event.device,
-                               single: bindings.single, double: bindings.double, at: event.time)
+                if bindings.single.mode == .hold {
+                    // Constraint 1: a held click acts on press — it cannot wait for a second
+                    // press, so the double click is not consulted.
+                    fire(bindings.single, InputHoldID(device: event.device, button: button))
+                } else {
+                    resolver.press(button: button, device: event.device,
+                                   single: bindings.single, double: bindings.double, at: event.time)
+                }
             }
         case .up:
             if swallowed.remove(key) != nil { return }
@@ -228,6 +262,8 @@ public final class InputPipeline {
             if button == Self.selectButton, holds.release(button, device: event.device) {
                 select.release(immediate: event.cause == .disconnected)
             }
+            let holder = InputHoldID(device: event.device, button: button)
+            if activeHolds.removeValue(forKey: holder) != nil { onHoldEnd?(holder) }
             // Other buttons act on press only; their release matters once FEAT-01 (hold) lands.
         }
     }

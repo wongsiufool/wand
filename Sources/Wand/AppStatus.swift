@@ -206,4 +206,54 @@ enum WandColors {
     }
     /// Menu bar permission dot (design QA M5).
     static let badge = dynamic(light: 0xE07B00, dark: 0xFF9F0A)
+    /// FEAT-01 "Hold" / "Repeat" tags: purple text (4.5:1 on the tint) on systemPurple at low opacity.
+    static let holdText = dynamic(light: 0x8034B0, dark: 0xD9A6FF)
+    static let holdFill = NSColor.systemPurple.withAlphaComponent(0.14)
+}
+
+/// The purple "Hold" / "Repeat" tag of the diagram, the list and the legend (FEAT-01).
+enum HoldTagStyle {
+    static let font = NSFont.systemFont(ofSize: 10, weight: .semibold)
+    static let height: CGFloat = 15
+
+    static func title(_ tag: ActionHold.Tag) -> String { tr(tag == .hold ? "mode.hold" : "mode.repeat") }
+
+    static func size(_ text: String) -> CGSize {
+        CGSize(width: ceil((text as NSString).size(withAttributes: [.font: font]).width + 10), height: height)
+    }
+
+    /// Draws the tag with its left edge at `x`, vertically centred on `midY`; `emphasized`: on a
+    /// selected (accent) row, white on translucent white.
+    static func draw(_ text: String, x: CGFloat, midY: CGFloat, emphasized: Bool = false) {
+        let size = size(text)
+        let rect = CGRect(x: x, y: midY - size.height / 2, width: size.width, height: size.height)
+        (emphasized ? NSColor.white.withAlphaComponent(0.22) : WandColors.holdFill).setFill()
+        NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).fill()
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: emphasized ? NSColor.white : WandColors.holdText]
+        let h = (text as NSString).size(withAttributes: attrs).height
+        (text as NSString).draw(at: CGPoint(x: rect.minX + 5, y: rect.midY - h / 2), withAttributes: attrs)
+    }
+}
+
+/// The tag as a view (list cells).
+final class HoldTagView: NSView {
+    private let text: String
+    var isEmphasized = false { didSet { needsDisplay = true } }
+
+    init(_ tag: ActionHold.Tag) {
+        text = HoldTagStyle.title(tag)
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override var intrinsicContentSize: NSSize { HoldTagStyle.size(text) }
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        HoldTagStyle.draw(text, x: 0, midY: bounds.midY, emphasized: isEmphasized)
+    }
 }

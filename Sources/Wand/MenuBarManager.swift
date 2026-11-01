@@ -208,6 +208,8 @@ class MenuBarManager {
     private var learnedShortcuts: [String: LearnedShortcut] = [:]
     private var textActions: [String: TextActionSpec] = [:]
     private var appActions: [String: String] = [:]   // storageKey -> bundle identifier
+    /// storageKey → .hold (FEAT-01); missing means tap.
+    private var triggerModes: [String: TriggerMode] = [:]
 
     /// Runs mapped actions (synthetic keys, text, clicks, cursor nudges, opening apps).
     var actionExecutor: ActionExecutor?
@@ -288,6 +290,7 @@ class MenuBarManager {
         learnedShortcuts = layer.learnedShortcuts
         textActions = layer.textActions
         appActions = layer.appActions
+        triggerModes = layer.triggerModes
         if result.needsSave {
             MappingConfigStore.save(result.configuration, to: UserDefaults.standard)
             rmDebug("NEW-12 mapping config saved as schema v\(MappingConfigStore.currentSchemaVersion) (was v\(result.storedSchemaVersion))")
@@ -308,6 +311,10 @@ class MenuBarManager {
 
     private func saveTextActions() {
         MappingConfigStore.saveTextActions(textActions, to: UserDefaults.standard)
+    }
+
+    private func saveTriggerModes() {
+        MappingConfigStore.saveTriggerModes(triggerModes, to: UserDefaults.standard)
     }
 
     private func saveAppActions() {
@@ -407,6 +414,23 @@ class MenuBarManager {
         setMapping(.customText, for: target)
     }
 
+    // MARK: - Trigger mode (FEAT-01)
+
+    /// Tap or hold, as stored (the effective mode also depends on the action: text and apps
+    /// always tap).
+    func triggerMode(for target: MappingTarget) -> TriggerMode { triggerModes[target.storageKey] ?? .tap }
+
+    func setTriggerMode(_ mode: TriggerMode, for target: MappingTarget) {
+        triggerModes[target.storageKey] = mode == .hold ? .hold : nil
+        saveTriggerModes()
+        onConfigurationChanged?("trigger mode changed: \(target.storageKey)")
+    }
+
+    /// The effective mode for the target's current action.
+    func effectiveMode(for target: MappingTarget) -> TriggerMode {
+        ActionHold.effectiveMode(triggerMode(for: target), for: mapping(for: target))
+    }
+
     func appAction(for target: MappingTarget) -> String? { appActions[target.storageKey] }
 
     func setAppAction(bundleID: String, for target: MappingTarget) {
@@ -440,6 +464,7 @@ class MenuBarManager {
         learnedShortcuts = factory.learnedShortcuts
         textActions = factory.textActions
         appActions = factory.appActions
+        triggerModes = factory.triggerModes
         tunables = .factory
         for key in [WandTunables.Key.dpadStep, WandTunables.Key.tapToClick, WandTunables.Key.scrollSpeed] {
             UserDefaults.standard.removeObject(forKey: key)
@@ -449,6 +474,7 @@ class MenuBarManager {
         saveLearnedShortcuts()
         saveTextActions()
         saveAppActions()
+        saveTriggerModes()
         onTunablesChanged?(tunables)
         onConfigurationChanged?("mappings reset to defaults")
     }
@@ -459,10 +485,22 @@ class MenuBarManager {
 
     func getDoubleClickMapping(for button: String) -> RemoteAction { doubleClickMappings[button] ?? .none }
 
-    /// Execute a mapped action. `storageKey` resolves the data-backed actions — it's
+    /// FEAT-01: a hold binding went down for `holder` (held or repeated until `endHold`).
+    func beginHold(_ action: RemoteAction, storageKey: String, holder: InputHoldID) {
+        actionExecutor?.beginHold(action, context: context(for: storageKey), holder: holder)
+    }
+
+    func endHold(_ holder: InputHoldID) {
+        actionExecutor?.endHold(holder)
+    }
+
+    /// Execute a mapped action as one tap. `storageKey` resolves the data-backed actions — it's
     /// `MappingTarget.storageKey`, which the HID path already passes as its button name.
-    /// Everything fires as a single tap; there is no press-and-hold anymore.
     func execute(_ action: RemoteAction, storageKey: String) {
+        actionExecutor?.execute(action, context: context(for: storageKey))
+    }
+
+    private func context(for storageKey: String) -> ActionExecutor.Context {
         let shortcut = learnedShortcuts[storageKey].map {
             ActionShortcut(keyCode: $0.keyCode, modifiers: ActionModifiers(rawValue: $0.flagsRawValue))
         }
@@ -473,9 +511,9 @@ class MenuBarManager {
             case .enter: return (spec.text, .enter)
             }
         }
-        actionExecutor?.execute(action, context: ActionExecutor.Context(
+        return ActionExecutor.Context(
             shortcut: shortcut, text: text, newline: textActions[storageKey]?.newlineMode ?? .return,
-            appBundleID: appActions[storageKey], dpadStep: dpadStep))
+            appBundleID: appActions[storageKey], dpadStep: dpadStep)
     }
 
     private func quitApp() {

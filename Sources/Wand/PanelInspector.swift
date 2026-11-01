@@ -28,9 +28,13 @@ extension MenuBarManager {
     func panelLabel(_ key: String) -> PanelDiagramView.Label {
         if PanelKeyName.isLocked(key) { return .init(single: tr("panel.select.fixed"), double: nil, isEmpty: false) }
         let single = mapping(for: .button(key))
-        let double = mapping(for: .doubleClick(key))
+        // FEAT-01: a held click has no double click (constraint 1): it is kept but not shown.
+        let blocked = ActionHold.blocksDoubleClick(singleMode: triggerMode(for: .button(key)), singleAction: single)
+        let double = blocked ? .none : mapping(for: .doubleClick(key))
         return .init(single: panelTitle(.button(key)), double: double == .none ? nil : panelTitle(.doubleClick(key)),
-                     isEmpty: single == .none)
+                     isEmpty: single == .none,
+                     singleTag: ActionHold.tag(triggerMode(for: .button(key)), for: single),
+                     doubleTag: double == .none ? nil : ActionHold.tag(triggerMode(for: .doubleClick(key)), for: double))
     }
 }
 
@@ -153,7 +157,8 @@ final class PanelInspectorViewController: NSViewController {
         reset.bezelStyle = .rounded
         reset.controlSize = .small
         // P10: nothing to reset when the key already has its defaults.
-        reset.isEnabled = !(manager.mapping(for: .button(key)) == factory && manager.mapping(for: .doubleClick(key)) == .none)
+        reset.isEnabled = !(manager.mapping(for: .button(key)) == factory && manager.mapping(for: .doubleClick(key)) == .none
+                            && manager.triggerMode(for: .button(key)) == .tap && manager.triggerMode(for: .doubleClick(key)) == .tap)
         let footer = NSStackView(views: [defaultText, NSView(), reset])
         footer.orientation = .horizontal
         footer.distribution = .fill
@@ -170,7 +175,37 @@ final class PanelInspectorViewController: NSViewController {
         inner.alignment = .leading
         inner.spacing = 8
         let title = label(tr(trigger == .single ? "trigger.single" : "trigger.double"), size: 11, weight: .semibold, color: WandColors.secondaryText)
-        inner.addArrangedSubview(title)
+
+        // FEAT-01 constraint 1: a held click fires on press, so no double click can be waited for.
+        if trigger == .double,
+           ActionHold.blocksDoubleClick(singleMode: manager.triggerMode(for: .button(key)), singleAction: manager.mapping(for: .button(key))) {
+            inner.addArrangedSubview(title)
+            inner.addArrangedSubview(label(tr("inspector.double.blocked"), size: 12.5, weight: .medium))
+            inner.addArrangedSubview(label(tr("inspector.double.blocked.detail"), size: 11.5, color: WandColors.secondaryText))
+            inner.addArrangedSubview(linkButton(tr("inspector.double.blocked.action"), action: #selector(switchClickToTap)))
+            box.setContent(inner)
+            return box
+        }
+
+        let mode = manager.triggerMode(for: target)
+        let capability = ActionHold.capability(action)
+        let modeControl = NSSegmentedControl(labels: [tr("mode.tap"), tr("mode.hold")],
+                                             trackingMode: .selectOne, target: self, action: #selector(modeChanged(_:)))
+        modeControl.controlSize = .small
+        modeControl.tag = trigger == .single ? 0 : 1
+        modeControl.selectedSegment = ActionHold.effectiveMode(mode, for: action) == .hold ? 1 : 0
+        modeControl.setAccessibilityLabel(tr("inspector.mode.a11y"))
+        if capability == .none {
+            // Text and app actions cannot be held: only the Hold segment is off.
+            modeControl.setEnabled(false, forSegment: 1)
+            modeControl.setToolTip(tr("inspector.mode.unavailable"), forSegment: 1)
+            modeControl.toolTip = tr("inspector.mode.unavailable")
+        }
+        let titleRow = NSStackView(views: [title, NSView(), modeControl])
+        titleRow.orientation = .horizontal
+        titleRow.distribution = .fill
+        inner.addArrangedSubview(titleRow)
+        titleRow.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
 
         let buttonTitle = pendingEditor[target].map { $0.displayTitle } ?? manager.panelTitle(target)
         let button = ActionButton(cap: ActionCatalog.cap(action), title: buttonTitle)
@@ -188,7 +223,9 @@ final class PanelInspectorViewController: NSViewController {
         }
 
         let help: String
-        if trigger == .single {
+        if ActionHold.effectiveMode(mode, for: action) == .hold {
+            help = String(format: tr(capability == .repeating ? "inspector.help.repeat" : "inspector.help.hold"), buttonTitle)
+        } else if trigger == .single {
             help = manager.mapping(for: .doubleClick(key)) == .none ? tr("inspector.help.single") : tr("inspector.help.singleDelayed")
         } else {
             help = action == .none ? tr("inspector.help.doubleNone") : tr("inspector.help.double")
@@ -269,8 +306,38 @@ final class PanelInspectorViewController: NSViewController {
         pendingEditor.removeAll()
         manager.setMapping(MappingLayer.factoryAction(for: .button(key)), for: .button(key))
         manager.setMapping(.none, for: .doubleClick(key))
+        manager.setTriggerMode(.tap, for: .button(key))
+        manager.setTriggerMode(.tap, for: .doubleClick(key))
         rebuild()
         onChange?()
+    }
+
+    // MARK: Trigger mode (FEAT-01)
+
+    @objc private func modeChanged(_ sender: NSSegmentedControl) {
+        guard let key = key else { return }
+        setMode(sender.selectedSegment == 1 ? .hold : .tap, for: (sender.tag == 0 ? PanelTrigger.single : .double).target(key))
+    }
+
+    /// "Switch to Tap and enable double click": the click goes back to tap; a double-click
+    /// action kept while it was held works again.
+    @objc private func switchClickToTap() {
+        guard let key = key else { return }
+        setMode(.tap, for: .button(key))
+    }
+
+    @objc private func switchLearnedToHold(_ sender: NSButton) {
+        guard let key = key else { return }
+        setMode(.hold, for: (sender.tag == 0 ? PanelTrigger.single : .double).target(key))
+    }
+
+    private func setMode(_ mode: TriggerMode, for target: MappingTarget) {
+        manager?.setTriggerMode(mode, for: target)
+        rebuild()
+        onChange?()
+        if mode == .hold, case .button(let key) = target, manager?.mapping(for: .doubleClick(key)) != RemoteAction.none {
+            announce(tr("inspector.double.blocked"))
+        }
     }
 
     // MARK: Learn editor (⑩)
@@ -289,6 +356,22 @@ final class PanelInspectorViewController: NSViewController {
         stack.addArrangedSubview(help)
         learnFieldView = field
         learnHelp = help
+        // FEAT-01: a lone modifier saved as a tap — push-to-talk wants it held.
+        if manager.mapping(for: target) == .learnedShortcut,
+           ActionHold.suggestsHold(learnedKeyCode: manager.learnedShortcut(for: target)?.keyCode, mode: manager.triggerMode(for: target)) {
+            // Design ⑩ "单修饰键提示": an info bar under the result.
+            let hint = label(tr("learn.suggestHold"), size: 11.5, color: .secondaryLabelColor)
+            hint.preferredMaxLayoutWidth = 170
+            let switchButton = linkButton(tr("learn.suggestHold.action"), action: #selector(switchLearnedToHold(_:)))
+            if case .doubleClick = target { switchButton.tag = 1 }
+            let row = NSStackView(views: [hint, NSView(), switchButton])
+            row.orientation = .horizontal
+            row.spacing = 6
+            let bar = PanelGroupBox()
+            bar.setContent(row)
+            stack.addArrangedSubview(bar)
+            bar.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
         if learnFieldTarget != target {
             // Nothing recorded here in this session: show what is saved.
             learnLabel = manager.learnedShortcut(for: target)?.label ?? ""
@@ -543,6 +626,16 @@ final class PanelInspectorViewController: NSViewController {
         l.preferredMaxLayoutWidth = 210
         l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return l
+    }
+
+    /// A borderless accent-text button (design: "改为点按并启用双击", "改为按住").
+    private func linkButton(_ title: String, action: Selector) -> NSButton {
+        let b = NSButton(title: title, target: self, action: action)
+        b.isBordered = false
+        b.attributedTitle = NSAttributedString(string: title, attributes: [.font: NSFont.systemFont(ofSize: 12),
+                                                                           .foregroundColor: WandColors.accentText])
+        b.setContentHuggingPriority(.required, for: .horizontal)
+        return b
     }
 
     private func infoBox(_ text: String) -> NSView {

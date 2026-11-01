@@ -92,10 +92,13 @@ public struct InputLogicalEvent: Equatable {
 public struct InputBinding: Equatable {
     public var action: RemoteAction
     public var storageKey: String
+    /// FEAT-01: tap, or hold (held / repeated while the remote key is down).
+    public var mode: TriggerMode
 
-    public init(action: RemoteAction, storageKey: String) {
+    public init(action: RemoteAction, storageKey: String, mode: TriggerMode = .tap) {
         self.action = action
         self.storageKey = storageKey
+        self.mode = ActionHold.effectiveMode(mode, for: action)
     }
 }
 
