@@ -184,21 +184,6 @@ enum InstalledApps {
     }
 }
 
-// Scroll speed options
-enum ScrollSpeed: String, CaseIterable {
-    case slow = "Slow"
-    case medium = "Medium"
-    case fast = "Fast"
-    
-    var scale: CGFloat {
-        switch self {
-        case .slow: return 150.0
-        case .medium: return 300.0
-        case .fast: return 500.0
-        }
-    }
-}
-
 class MenuBarManager {
     
     private let statusItem: NSStatusItem
@@ -224,9 +209,6 @@ class MenuBarManager {
     private var textActions: [String: TextActionSpec] = [:]
     private var appActions: [String: String] = [:]   // storageKey -> bundle identifier
 
-    // Scroll speed (used for trackpad scroll scale; no menu, native multitouch)
-    private(set) var scrollSpeed: ScrollSpeed = .medium
-
     /// Runs mapped actions (synthetic keys, text, clicks, cursor nudges, opening apps).
     var actionExecutor: ActionExecutor?
 
@@ -235,21 +217,34 @@ class MenuBarManager {
     /// parked double-click singles on it so they never mix old and new configuration (NEW-07).
     var onConfigurationChanged: ((String) -> Void)?
 
-    /// How far each trackpad direction click nudges the cursor. User-tunable via the panel slider.
-    private(set) var dpadStep: CGFloat = 20
+    /// Tap to click, scroll speed, distance per direction click (General settings).
+    private(set) var tunables = WandTunables.factory
+    /// The tunables changed (the trackpad picks up the scroll speed).
+    var onTunablesChanged: ((WandTunables) -> Void)?
+
+    var scrollSpeed: ScrollSpeed { tunables.scrollSpeed }
+    /// How far each trackpad direction click nudges the cursor.
+    var dpadStep: CGFloat { CGFloat(tunables.dpadStep) }
+    /// Whether a light tap (no physical press) on the trackpad triggers a click.
+    var tapToClickEnabled: Bool { tunables.tapToClick }
 
     func setDpadStep(_ value: CGFloat) {
-        dpadStep = max(5, min(80, value))
-        UserDefaults.standard.set(Double(dpadStep), forKey: "dpadStep")
+        tunables.dpadStep = min(max(Double(value), WandTunables.dpadStepRange.lowerBound), WandTunables.dpadStepRange.upperBound)
+        UserDefaults.standard.set(tunables.dpadStep, forKey: WandTunables.Key.dpadStep)
+        onTunablesChanged?(tunables)
         onConfigurationChanged?("dpad step changed")
     }
 
-    /// Whether a light tap (no physical press) on the trackpad triggers a click. User-tunable.
-    private(set) var tapToClickEnabled: Bool = true
-
     func setTapToClickEnabled(_ enabled: Bool) {
-        tapToClickEnabled = enabled
-        UserDefaults.standard.set(enabled, forKey: "tapToClickEnabled")
+        tunables.tapToClick = enabled
+        UserDefaults.standard.set(enabled, forKey: WandTunables.Key.tapToClick)
+        onTunablesChanged?(tunables)
+    }
+
+    func setScrollSpeed(_ speed: ScrollSpeed) {
+        tunables.scrollSpeed = speed
+        UserDefaults.standard.set(speed.rawValue, forKey: WandTunables.Key.scrollSpeed)
+        onTunablesChanged?(tunables)
     }
 
     init(statusItem: NSStatusItem, appStatus: AppStatus) {
@@ -262,12 +257,10 @@ class MenuBarManager {
         // Swipe-to-action was removed (gliding is purely cursor movement now) — drop the
         // stale persisted mappings so they don't linger in the prefs domain.
         UserDefaults.standard.removeObject(forKey: "swipeMappings")
-        if UserDefaults.standard.object(forKey: "dpadStep") != nil {
-            dpadStep = CGFloat(UserDefaults.standard.double(forKey: "dpadStep"))
-        }
-        if UserDefaults.standard.object(forKey: "tapToClickEnabled") != nil {
-            tapToClickEnabled = UserDefaults.standard.bool(forKey: "tapToClickEnabled")
-        }
+        let defaults = UserDefaults.standard
+        tunables = WandTunables.load(tapToClick: defaults.object(forKey: WandTunables.Key.tapToClick) as? Bool,
+                                     scrollSpeed: defaults.string(forKey: WandTunables.Key.scrollSpeed),
+                                     dpadStep: defaults.object(forKey: WandTunables.Key.dpadStep) as? Double)
         let statusMenu = StatusMenuController(statusItem: statusItem, status: appStatus)
         statusMenu.onOpenPanel = { [weak self] in self?.showRemotePanel() }
         statusMenu.onOpenOnboarding = { [weak self] in self?.showOnboarding() }
@@ -440,24 +433,25 @@ class MenuBarManager {
         }
     }
 
+    /// Mappings, every side table and the tunables back to `MappingLayer.factory` /
+    /// `WandTunables.factory`: the same values a first launch gets (ARCH-03).
     func resetMappingsToDefaults() {
-        buttonMappings = MappingResolver.defaultButtonMappings
-        // Also clear double-click bindings and every side table, or stale learned shortcuts /
-        // text / app bindings would survive a "reset to defaults".
-        doubleClickMappings = [:]
-        learnedShortcuts = [:]
-        textActions = [:]
-        appActions = [:]
-        // Tunables are part of "defaults" too — reset them and their persisted values.
-        dpadStep = 20
-        tapToClickEnabled = true
-        UserDefaults.standard.removeObject(forKey: "dpadStep")
-        UserDefaults.standard.removeObject(forKey: "tapToClickEnabled")
+        let factory = MappingLayer.factory
+        buttonMappings = factory.buttonMappings
+        doubleClickMappings = factory.doubleClickMappings
+        learnedShortcuts = factory.learnedShortcuts
+        textActions = factory.textActions
+        appActions = factory.appActions
+        tunables = .factory
+        for key in [WandTunables.Key.dpadStep, WandTunables.Key.tapToClick, WandTunables.Key.scrollSpeed] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
         saveMappings()
         saveDoubleClickMappings()
         saveLearnedShortcuts()
         saveTextActions()
         saveAppActions()
+        onTunablesChanged?(tunables)
         onConfigurationChanged?("mappings reset to defaults")
     }
 

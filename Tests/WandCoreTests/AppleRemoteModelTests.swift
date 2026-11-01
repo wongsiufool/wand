@@ -35,13 +35,10 @@ final class AppleRemoteModelTests: XCTestCase {
         XCTAssertEqual(Set(AppleRemoteModel.knownProductIDs).count, AppleRemoteModel.knownProductIDs.count)
     }
 
-    /// Records current behavior, not intended behavior: `identify` knows 0x0315 (A2854) but the
-    /// detector's matching list does not, so a 0x0315 remote is only matched by its product name.
-    /// If this is fixed, flip the assertion and drop this note.
-    func testKnownProductIDsMissing0x0315IsCurrentBehavior() {
+    /// ARCH-04: one table — every identified ID is matched by the detector, 0x0315 included.
+    func testEveryIdentifiedProductIDIsMatched() {
         let identified = (0...0xFFFF).filter { AppleRemoteModel.identify(productID: $0) != .unknown }
-        let missing = Set(identified).subtracting(AppleRemoteModel.knownProductIDs)
-        XCTAssertEqual(missing, [0x0315])
-        XCTAssertFalse(AppleRemoteModel.knownProductIDs.contains(0x0315))
+        XCTAssertEqual(Set(identified), Set(AppleRemoteModel.knownProductIDs))
+        XCTAssertTrue(AppleRemoteModel.knownProductIDs.contains(0x0315))
     }
 }

@@ -302,3 +302,28 @@ final class TextNewlineModeTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(OldSpec.self, from: data).text, "x")
     }
 }
+
+/// ARCH-03: the defaults are defined once; first launch and "Reset to Defaults" agree.
+final class FactoryDefaultsTests: XCTestCase {
+    func testFirstLaunchEqualsFactory() {
+        let result = MappingConfigStore.load(from: UserDefaults(suiteName: "wand.test.factory.\(UUID().uuidString)")!)
+        XCTAssertEqual(result.configuration.global, MappingLayer.factory)
+        XCTAssertEqual(WandTunables.load(tapToClick: nil, scrollSpeed: nil, dpadStep: nil), WandTunables.factory)
+    }
+
+    func testFactoryValues() {
+        XCTAssertEqual(MappingLayer.factory.buttonMappings, MappingResolver.defaultButtonMappings)
+        XCTAssertTrue(MappingLayer.factory.doubleClickMappings.isEmpty)
+        XCTAssertEqual(MappingLayer.factoryAction(for: .button("siri")), .space)
+        XCTAssertEqual(MappingLayer.factoryAction(for: .doubleClick("siri")), RemoteAction.none)
+        XCTAssertEqual(WandTunables.factory, WandTunables(tapToClick: true, scrollSpeed: .medium, dpadStep: 20))
+    }
+
+    func testTunablesLoadClampsAndRejectsBadValues() {
+        let t = WandTunables.load(tapToClick: false, scrollSpeed: "Warp", dpadStep: 500)
+        XCTAssertFalse(t.tapToClick)
+        XCTAssertEqual(t.scrollSpeed, .medium)
+        XCTAssertEqual(t.dpadStep, 80)
+        XCTAssertEqual(WandTunables.load(tapToClick: nil, scrollSpeed: "Fast", dpadStep: 1).dpadStep, 5)
+    }
+}
