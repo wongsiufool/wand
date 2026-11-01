@@ -227,6 +227,36 @@ Wand 是一个 macOS 菜单栏应用，把 Apple Siri Remote（A1513/A1962、A25
 
 真机探测步骤：连接遥控器（有 Magic Trackpad 的话同时连上）→ 断开再连一次 → 连接后按一次任意键 → 导出上面的 grep 结果。
 
+### 6.2 第一批完成与真机验证记录（2026-11-01）
+
+第一批已合并到 `claude/requirements-analysis-agent-optimization-2fbfec`：输入管线（BUG-01、NEW-05/06/07/15/16、ARCH-06）、音量状态机（NEW-08/09/10）、设备生命周期（NEW-01/02/03/13、SEC-03）、发布门槛（REL-01/02、NEW-17/18、SEC-01/02、NEW-24）。WandCore 181 个测试。
+
+**真机环境**：Mac mini（Mac16,10），macOS 27.0.1，单台 Siri Remote 3 代 A2854（ProductID 0x314，BLE），无 Magic Trackpad。
+
+| 项 | 结果 |
+|---|---|
+| NEW-01 分组键 | LocationID **每个接口不同**（0xABCECBA8/A9/AC/AE），PhysicalDeviceUniqueID 与序列号相同。默认分组改为 PDU > 序列号 > LocationID（f544eae），真机显示 1 台 |
+| BUG-02 识别依据 | MultitouchSupport 设备 deviceID = digitizer 接口（page 0xD）的 LocationID（0xABCECBA8）。据此精确匹配遥控器触控板，已安排实现 |
+| BUG-01 / NEW-05 | 遥控器音量键 HID 先到，媒体键晚 11–13ms，被正确判为遥控器并消费；按键去重正常 |
+| SEC-03 | SIGTERM 正常退出恢复 rcd；`kill -9` 后再启动检测到遗留暂停，先恢复再暂停 |
+| FEAT-07 电量 | HID 接口属性及向上 12 层父节点均无 BatteryPercent / battery 键，此路径不可行，需另找途径 |
+| NEW-04 握手 | 未观察到连接握手报告（连接后首键出现在 46s、124s 后，均未被吞）；结论仍待专门测试 |
+| 触控板 | 每秒约 66 帧，state 多为 4；指针移动正常。曾误判为"不动"，原因是用户经屏幕共享查看，看不到被控端合成的指针移动——**真机验收指针移动须在本机屏幕或截图确认** |
+| BUG-05 | 空闲约 16 秒一次 stop/start 重启，已在日志中确认 |
+| 0.2.0 遗留 | 0.2.0 收到 SIGTERM 不恢复 rcd（SEC-03 旧问题，新版本已修） |
+
+**发布门槛实现中发现的问题（未修）**：
+
+1. 默认开启的 BUG-01 探测日志每次媒体键约 4 行，可能超出 SEC-02 的"1 小时 < 1MB"预算；真机参数确定后应关闭或降为 trace。
+2. CFBundleVersion 取 `git rev-list --count HEAD`，换分支、rebase、浅克隆会变小；正式包须在 main 完整克隆上构建，CI 打包需 `fetch-depth: 0`。
+3. macOS 27 上 `hdiutil create/attach` 报 deprecated，后续评估 `diskutil image`（需版本判断）。
+4. 钥匙串有多个 Developer ID 时取第一个；正式发布建议显式 `SIGN_IDENTITY`。
+5. 非沙箱 + hardened runtime 下 `com.apple.security.device.bluetooth` 是否必需未验证。
+6. 老用户残留的 `/tmp/wand.log` 不会清理。
+7. CI 未校验发布脚本（至少 `bash -n`）。
+
+**多遥控器下的已知限制（设备层开发时发现，未修）**：两台同时按中心键，先松开的一台会松开鼠标；一台断开会解除另一台按住的音量守卫；只有一台的触控板驱动光标（见 11.2 第 13 条）。
+
 ## 7. 架构整理
 
 原则（审计建议）：小步抽取，服务于测试和功能，不做一次性大重写；ENG-05 与 ARCH-01 不应成为功能开发的前置门槛。
