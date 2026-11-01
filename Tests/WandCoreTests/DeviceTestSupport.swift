@@ -8,6 +8,19 @@ func remoteInterface(_ interface: UInt64, location: Int? = 0x1000, product: Int 
                         locationID: location, serialNumber: serial, physicalDeviceUniqueID: pdu)
 }
 
+let a2854PDU = "A7CBCEAB-522E-CAE6-4CD0-83995B3060C5"
+
+/// The 4 HID interfaces of one Siri Remote 3rd gen A2854 (product 0x314, Bluetooth LE) as the
+/// on-device probe reported them: each has its own LocationID, all share the
+/// PhysicalDeviceUniqueID and serial. Interface IDs are `firstInterface`…+3.
+func a2854Interfaces(firstInterface: UInt64 = 0x100) -> [DeviceInterfaceInfo] {
+    // Consumer 0x1, Digitizer, Consumer 0x4, Consumer 0x109 — in probe order.
+    [0xABCECBA9, 0xABCECBA8, 0xABCECBAC, 0xABCECBAE].enumerated().map { offset, location in
+        remoteInterface(firstInterface + UInt64(offset), location: location,
+                        serial: "58:0a:d4:a2:a6:47", pdu: a2854PDU)
+    }
+}
+
 /// `DeviceLifecycle` + `InputPipeline` on the virtual clock / scheduler, with the App's IO side
 /// simulated: opens are recorded and complete only when the test says so (they run off the
 /// main thread in the App), attach / close are applied to a fake "open interfaces" table.

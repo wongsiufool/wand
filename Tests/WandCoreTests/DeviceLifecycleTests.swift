@@ -50,6 +50,35 @@ final class DeviceLifecycleTests: XCTestCase {
         XCTAssertEqual(h.statuses.map(\.connectedCount), [0, 1, 0])
     }
 
+    /// Regression (on-device, A2854): the remote's 4 interfaces have different LocationIDs. Grouped
+    /// by PhysicalDeviceUniqueID they are one remote, so a press mirrored on all 4 fires once.
+    func testA2854PressMirroredOnFourInterfacesWithDistinctLocationsFiresOnce() {
+        let h = DeviceHarness()
+        let interfaces = a2854Interfaces()
+        interfaces.forEach { h.add($0) }
+        h.run(to: 0.15 * Double(interfaces.count) + 0.1)
+        let ifaces = interfaces.map(\.interfaceID)
+        XCTAssertEqual(h.attachedInterfaces, Set(ifaces))
+        XCTAssertEqual(h.pipeline.connectedDevices, [DeviceID("pdu:\(a2854PDU)")])
+        XCTAssertEqual(h.lifecycle.status.connectedCount, 1)
+        press(h, "menu", ifaces: ifaces, at: 2)
+        h.run(to: 3)
+        XCTAssertEqual(h.performed, ["menu=esc"])
+    }
+
+    /// The bug the regression above guards against: with LocationID as the first key the same
+    /// remote splits into 4 devices and one physical press fires 4 times.
+    func testLocationFirstGroupingSplitsTheA2854IntoFourRemotes() {
+        let h = DeviceHarness(strategy: .firstAvailable([.locationID, .physicalDeviceUniqueID, .serialNumber]))
+        let interfaces = a2854Interfaces()
+        interfaces.forEach { h.add($0) }
+        h.run(to: 0.15 * Double(interfaces.count) + 0.1)
+        XCTAssertEqual(h.lifecycle.status.connectedCount, 4)
+        press(h, "menu", ifaces: interfaces.map(\.interfaceID), at: 2)
+        h.run(to: 3)
+        XCTAssertEqual(h.performed.count, 4)
+    }
+
     /// A drag held while one mirror interface leaves is not released; the last one releases it.
     func testInterfaceRemovalMidDragDoesNotReleaseUntilTheRemoteIsGone() {
         let h = connected(aInterfaces: [1, 2, 3])

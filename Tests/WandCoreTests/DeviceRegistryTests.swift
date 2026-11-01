@@ -11,12 +11,23 @@ final class DeviceRegistryTests: XCTestCase {
 
     // MARK: Grouping strategy
 
-    func testDefaultStrategyPrefersLocationThenUniqueIDThenSerialThenInterface() {
+    func testDefaultStrategyPrefersUniqueIDThenSerialThenLocationThenInterface() {
         let s = DeviceGroupingStrategy.default
-        XCTAssertEqual(s.deviceID(for: remoteInterface(1, location: 0x2A, serial: "X", pdu: "P")), DeviceID("loc:0x2A"))
-        XCTAssertEqual(s.deviceID(for: remoteInterface(1, location: nil, serial: "X", pdu: "P")), DeviceID("pdu:P"))
-        XCTAssertEqual(s.deviceID(for: remoteInterface(1, location: nil, serial: "X")), DeviceID("sn:4C:314:X"))
+        XCTAssertEqual(s.name, "physicalDeviceUniqueID>serialNumber>locationID")
+        XCTAssertEqual(s.deviceID(for: remoteInterface(1, location: 0x2A, serial: "X", pdu: "P")), DeviceID("pdu:P"))
+        XCTAssertEqual(s.deviceID(for: remoteInterface(1, location: 0x2A, serial: "X")), DeviceID("sn:4C:314:X"))
+        XCTAssertEqual(s.deviceID(for: remoteInterface(1, location: 0x2A)), DeviceID("loc:0x2A"))
         XCTAssertEqual(s.deviceID(for: remoteInterface(0x77, location: nil)), DeviceID("if:0x77"))
+    }
+
+    /// Real values from a Siri Remote 3rd gen A2854 over Bluetooth LE: four interfaces, four
+    /// different LocationIDs, one PhysicalDeviceUniqueID and serial. They are one remote.
+    func testA2854InterfacesWithDistinctLocationsFormOneDevice() {
+        let (registry, gen) = started()
+        for info in a2854Interfaces() { _ = registry.interfaceAdded(info, generation: gen) }
+        XCTAssertEqual(registry.devices.map(\.id), [DeviceID("pdu:\(a2854PDU)")])
+        XCTAssertEqual(registry.devices.first?.interfaces.count, 4)
+        XCTAssertEqual(registry.status.connectedCount, 1)
     }
 
     func testZeroLocationAndBlankStringsCountAsMissing() {

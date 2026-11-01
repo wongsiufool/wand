@@ -140,7 +140,7 @@ Wand 是一个 macOS 菜单栏应用，把 Apple Siri Remote（A1513/A1962、A25
 
 | 编号 | 优先级 | 问题 | 证据 | 复核 |
 |---|---|---|---|---|
-| NEW-01 | P1 | 物理设备与 HID 接口生命周期混淆：按 `vendor:product` 计数，任一接口移除即可能判定整个遥控器断开；同型号两台遥控器共用一个键。按决策 D3 需支持多台：以物理设备（如 `kIOHIDLocationIDKey` / 序列号 / 蓝牙地址）分组接口，菜单与面板列出每台的型号与状态 | `RemoteDetector.swift:158-179,202-219` | 已确认 |
+| NEW-01 | P1 | 物理设备与 HID 接口生命周期混淆：按 `vendor:product` 计数，任一接口移除即可能判定整个遥控器断开；同型号两台遥控器共用一个键。按决策 D3 需支持多台：以物理设备分组接口（默认顺序 `kIOHIDPhysicalDeviceUniqueIDKey` > 序列号 > `kIOHIDLocationIDKey`；2026-11-01 真机证实 Siri Remote 3 代 A2854 经蓝牙 LE 的 4 个接口 LocationID 各不相同、PhysicalDeviceUniqueID 与序列号相同，LocationID 不能作首选键），菜单与面板列出每台的型号与状态 | `RemoteDetector.swift:158-179,202-219` | 已确认 |
 | NEW-02 | P1 | 停止检测与排队回调之间无失效屏障：stop 在主线程清状态，processingQueue 上的任务仍会改状态并回调“已连接” | `RemoteDetector.swift:100-109,164-189` | 已确认 |
 | NEW-03 | P1 | seize 的 generation 防护不完整：打开后、attach 前断连仍会登记设备；pending 队列不去重；旧 drain 链可能与新链并行 | `RemoteInputHandler.swift:62-151` | 已确认 |
 | NEW-04 | P1 | 连接后第一次真实按键被无条件吞掉（“跳过握手”假设未经证实） | `RemoteInputHandler.swift:150-152,191-195` | 逻辑已确认，是否存在握手报告待实测 |

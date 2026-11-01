@@ -49,11 +49,12 @@ public struct DeviceInterfaceInfo: Equatable {
     public var model: AppleRemoteModel { AppleRemoteModel.identify(productID: productID) }
 }
 
-/// How HID interfaces are grouped into physical devices. 待真机：which property the remote's
-/// interfaces actually share is not confirmed yet (probe: `🔬 probe HID connect` lists
-/// LocationID / SerialNumber / PhysicalDeviceUniqueID per interface, and `NEW-01 group` logs the
-/// key each interface got), so the rule is a value that can be swapped without touching the
-/// registry.
+/// How HID interfaces are grouped into physical devices. The rule is a value that can be
+/// swapped without touching the registry (`NEW-01 group` logs the key each interface got).
+///
+/// On-device probe (Siri Remote 3rd gen A2854, Bluetooth LE, 2026-11-01): its 4 HID interfaces
+/// each have a different LocationID (0xABCECBA8 / A9 / AC / AE) but share PhysicalDeviceUniqueID
+/// and SerialNumber, so LocationID must not be the first key.
 public struct DeviceGroupingStrategy {
     public let name: String
     private let rule: (DeviceInterfaceInfo) -> DeviceID?
@@ -69,7 +70,8 @@ public struct DeviceGroupingStrategy {
         rule(info) ?? Self.perInterfaceID(info)
     }
 
-    /// `kIOHIDLocationIDKey` (for Bluetooth HID this is derived from the peripheral's address).
+    /// `kIOHIDLocationIDKey`. Per interface, not per device, on a Bluetooth LE Siri Remote
+    /// (see above); only a last-resort key.
     public static let locationID = DeviceGroupingStrategy(name: "locationID") { info in
         guard let location = info.locationID, location != 0 else { return nil }
         return DeviceID(String(format: "loc:0x%llX", UInt64(UInt(bitPattern: location))))
@@ -99,8 +101,8 @@ public struct DeviceGroupingStrategy {
         }
     }
 
-    /// LocationID, then PhysicalDeviceUniqueID, then serial number, then one device per interface.
-    public static let `default` = firstAvailable([.locationID, .physicalDeviceUniqueID, .serialNumber])
+    /// PhysicalDeviceUniqueID, then serial number, then LocationID, then one device per interface.
+    public static let `default` = firstAvailable([.physicalDeviceUniqueID, .serialNumber, .locationID])
 
     private static func perInterfaceID(_ info: DeviceInterfaceInfo) -> DeviceID {
         DeviceID(String(format: "if:0x%llX", info.interfaceID))
