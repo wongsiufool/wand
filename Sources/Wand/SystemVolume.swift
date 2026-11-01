@@ -127,6 +127,15 @@ final class VolumeRevertGuard {
         machine.disarm()
     }
 
+    /// FEAT-10: the volume-key mode changed (after the pipeline released any held key's guard).
+    /// Nothing stays armed, and the level now — perhaps set by the remote in "adjust Mac
+    /// volume" — becomes the one to keep.
+    func volumeKeyModeChanged() {
+        syncOutputDevice()
+        machine.resetBaseline(volume: listenedDeviceID.flatMap(SystemVolume.volume(of:)) ?? SystemVolume.get())
+        rmDebug("🔊 FEAT-10 guard reset: baseline=\(format(machine.baseline))")
+    }
+
     private func press(_ direction: VolumeDirection?, holdUntilRelease: Bool) {
         // Covers a device change whose notification we missed, and fills an unknown baseline.
         syncOutputDevice()

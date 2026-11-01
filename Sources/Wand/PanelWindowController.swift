@@ -109,6 +109,10 @@ final class PanelWindowController: NSWindowController, NSWindowDelegate, NSToolb
         }
         content.onOpenPairingGuide = { [weak manager] in manager?.showPairingGuide() }
         content.general.onReset = { [weak self] in self?.mappingsChanged() }
+        content.general.onVolumeKeysChanged = { [weak self] in
+            self?.mappingsChanged()
+            self?.inspector.rebuild()
+        }
         content.permissions.onOpenSetup = { [weak manager] in manager?.showOnboarding() }
         content.permissions.onRetry = { [weak manager] in manager?.onRetryEventTap?() }
         inspector.onChange = { [weak self] in self?.mappingsChanged() }
@@ -247,11 +251,21 @@ final class PanelWindowController: NSWindowController, NSWindowDelegate, NSToolb
         builder.makeMenu().popUp(positioning: nil, at: point, in: anchor)
     }
 
+    /// Asks first (design v2.5: the warning lives in the confirmation, not in a red menu item).
     @objc private func revertAllOverrides(_ sender: Any?) {
-        guard let manager = manager, let id = manager.editingProfile else { return }
-        manager.revertAllOverrides(of: id)
-        mappingsChanged()
-        inspector.rebuild()
+        guard let manager = manager, let id = manager.editingProfile, let profile = manager.configuration.app(id),
+              let window = window else { return }
+        let alert = NSAlert()
+        alert.messageText = String(format: tr("profile.revertAll.title"), profile.name, profile.overriddenButtons.count)
+        alert.informativeText = tr("profile.revertAll.body")
+        alert.addButton(withTitle: tr("profile.revertAll.confirm"))
+        alert.addButton(withTitle: tr("alert.cancel"))
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            manager.revertAllOverrides(of: id)
+            self?.mappingsChanged()
+            self?.inspector.rebuild()
+        }
     }
 
     @objc private func deleteEditedProfile(_ sender: Any?) {

@@ -261,6 +261,22 @@ class MenuBarManager {
         onTunablesChanged?(tunables)
     }
 
+    /// FEAT-10: what the remote's volume + / − do (global, not per profile).
+    var volumeKeys: VolumeKeyMode { tunables.volumeKeys }
+
+    /// The key shows the locked "System Volume" (its mappings stay stored, in every profile).
+    func isVolumeLocked(_ key: String) -> Bool {
+        volumeKeys == .system && (key == "volumeUp" || key == "volumeDown")
+    }
+
+    func setVolumeKeys(_ mode: VolumeKeyMode) {
+        guard mode != tunables.volumeKeys else { return }
+        tunables.volumeKeys = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: WandTunables.Key.volumeKeys)
+        onTunablesChanged?(tunables)
+        onConfigurationChanged?("volume keys: \(mode.rawValue)")
+    }
+
     init(statusItem: NSStatusItem, appStatus: AppStatus) {
         self.statusItem = statusItem
         self.appStatus = appStatus
@@ -274,7 +290,8 @@ class MenuBarManager {
         let defaults = UserDefaults.standard
         tunables = WandTunables.load(tapToClick: defaults.object(forKey: WandTunables.Key.tapToClick) as? Bool,
                                      scrollSpeed: defaults.string(forKey: WandTunables.Key.scrollSpeed),
-                                     dpadStep: defaults.object(forKey: WandTunables.Key.dpadStep) as? Double)
+                                     dpadStep: defaults.object(forKey: WandTunables.Key.dpadStep) as? Double,
+                                     volumeKeys: defaults.string(forKey: WandTunables.Key.volumeKeys))
         let statusMenu = StatusMenuController(statusItem: statusItem, status: appStatus)
         statusMenu.onOpenPanel = { [weak self] in self?.showRemotePanel() }
         statusMenu.onOpenOnboarding = { [weak self] in self?.showOnboarding() }
@@ -506,7 +523,7 @@ class MenuBarManager {
         configuration = MappingConfiguration(global: MappingLayer.factory)
         editingProfile = nil
         tunables = .factory
-        for key in [WandTunables.Key.dpadStep, WandTunables.Key.tapToClick, WandTunables.Key.scrollSpeed] {
+        for key in [WandTunables.Key.dpadStep, WandTunables.Key.tapToClick, WandTunables.Key.scrollSpeed, WandTunables.Key.volumeKeys] {
             UserDefaults.standard.removeObject(forKey: key)
         }
         saveConfiguration()

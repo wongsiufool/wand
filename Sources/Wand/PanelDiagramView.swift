@@ -26,6 +26,8 @@ final class PanelDiagramView: NSView {
         var marker: Marker = .none
         var singleInherited = false
         var doubleInherited = false
+        /// FEAT-10: a fixed value shown with a lock ("System Volume").
+        var locked = false
     }
 
     enum Marker { case none, overridden, inherited }
@@ -269,7 +271,7 @@ final class PanelDiagramView: NSView {
         dot.fill()
     }
 
-    private enum ChipStyle { case normal, selected, empty, inherited }
+    private enum ChipStyle { case normal, selected, empty, inherited, locked }
 
     private static let inheritedTagFont = NSFont.systemFont(ofSize: 10)
 
@@ -316,12 +318,12 @@ final class PanelDiagramView: NSView {
         case .inherited: drawInheritedTag(x: markerX, midY: frame.minY + 8.5)
         case .none: break
         }
-        let style: ChipStyle = label.isEmpty ? .empty : label.singleInherited ? .inherited : (selected ? .selected : .normal)
+        let style: ChipStyle = label.locked ? .locked : label.isEmpty ? .empty : label.singleInherited ? .inherited : (selected ? .selected : .normal)
         var chips: [(String, String?, ActionHold.Tag?, ChipStyle)] = [(label.single, nil, label.singleTag, style)]
         if let double = label.double {
             chips.append((double, tr("trigger.double"), label.doubleTag, label.doubleInherited ? .inherited : (selected ? .selected : .normal)))
         }
-        var widths = chips.map { chipSize($0.0, prefix: $0.1, tag: $0.2).width }
+        var widths = chips.map { chipSize($0.0, prefix: $0.1, tag: $0.2, locked: $0.3 == .locked).width }
         let total = widths.reduce(0, +) + CGFloat(widths.count - 1) * 4
         if total > frame.width, widths.count == 2 { widths[1] = max(40, frame.width - widths[0] - 4) }
         var x = alignRight ? frame.maxX - min(frame.width, widths.reduce(0, +) + CGFloat(widths.count - 1) * 4) : frame.minX
@@ -332,8 +334,8 @@ final class PanelDiagramView: NSView {
         }
     }
 
-    private func chipSize(_ text: String, prefix: String? = nil, tag: ActionHold.Tag? = nil) -> CGSize {
-        let w = (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]).width
+    private func chipSize(_ text: String, prefix: String? = nil, tag: ActionHold.Tag? = nil, locked: Bool = false) -> CGSize {
+        let w = (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]).width + (locked ? 13 : 0)
         let p = prefix.map { ($0 as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 10)]).width + 4 } ?? 0
         let t = tag.map { HoldTagStyle.size(HoldTagStyle.title($0)).width + 5 } ?? 0
         return CGSize(width: ceil(w + p + t + 14), height: 22)
@@ -352,10 +354,25 @@ final class PanelDiagramView: NSView {
         case .empty, .inherited:
             NSColor.separatorColor.setStroke()
             path.setLineDash([3, 2], count: 2, phase: 0)
+        case .locked:
+            NSColor.separatorColor.setStroke()
         }
         path.lineWidth = 1
         path.stroke()
         var x = rect.minX + 7
+        if style == .locked, #available(macOS 11.0, *),
+           let lock = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: nil)?
+               .withSymbolConfiguration(.init(pointSize: 9, weight: .semibold)) {
+            let tinted = NSImage(size: lock.size, flipped: false) { r in
+                lock.draw(in: r)
+                WandColors.secondaryText.set()
+                r.fill(using: .sourceAtop)
+                return true
+            }
+            tinted.draw(in: CGRect(x: x, y: rect.midY - lock.size.height / 2, width: lock.size.width, height: lock.size.height),
+                        from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            x += lock.size.width + 4
+        }
         if let prefix = prefix {
             let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: WandColors.secondaryText]
             let w = (prefix as NSString).size(withAttributes: attrs).width
@@ -371,7 +388,7 @@ final class PanelDiagramView: NSView {
         }
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
-        let color: NSColor = style == .empty || style == .inherited ? WandColors.secondaryText : .labelColor
+        let color: NSColor = style == .empty || style == .inherited || style == .locked ? WandColors.secondaryText : .labelColor
         (text as NSString).draw(in: CGRect(x: x, y: rect.minY + 3, width: max(textEnd - x, 0), height: 17),
                                 withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: color,
                                                  .paragraphStyle: paragraph])
@@ -397,7 +414,7 @@ final class PanelDiagramView: NSView {
     private func legendItems() -> [LegendItem] {
         var parts: [LegendItem] = []
         let keys = RemoteGeometry.of(outline).callouts.map(\.key) + RemoteGeometry.ringKeys
-        let labels = keys.filter { !PanelKeyName.isLocked($0) }.compactMap { labelProvider?($0) }
+        let labels = keys.filter { !PanelKeyName.isLocked($0) }.compactMap { labelProvider?($0) }.filter { !$0.locked }
         // FEAT-02, in an app profile: how many keys it overrides and how many it inherits.
         if labels.contains(where: { $0.marker != .none }) {
             let overridden = labels.filter { $0.marker == .overridden }.count

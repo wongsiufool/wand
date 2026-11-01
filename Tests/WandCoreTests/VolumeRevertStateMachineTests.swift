@@ -393,4 +393,33 @@ final class VolumeRevertStateMachineTests: XCTestCase {
         XCTAssertNil(h.machine.pendingVolume)
         XCTAssertFalse(h.machine.isGuarding(.down))
     }
+
+    // MARK: FEAT-10 mode switches
+
+    /// After "adjust Mac volume" moved the level, switching back takes that level as the user's:
+    /// the next mapped press reverts to it, not to the old baseline.
+    func testResetBaselineAdoptsTheLevelReachedInSystemMode() {
+        let h = Harness(volume: 0.5)
+        h.systemSteps(.up, count: 2)            // the remote's AVRCP in "adjust Mac volume"
+        h.machine.resetBaseline(volume: h.volume)
+        h.press(.up)
+        h.systemSteps(.up)
+        XCTAssertEqual(h.volume, 0.5 + 2 * Harness.step, accuracy: 0.0001)
+    }
+
+    /// Switching to "adjust Mac volume" while the key is held stops reverting at once.
+    func testResetBaselineWhileHeldStopsReverting() {
+        let h = Harness(volume: 0.5)
+        h.press(.up)
+        h.systemSteps(.up)
+        XCTAssertEqual(h.volume, 0.5, accuracy: 0.0001, "mapped: reverted")
+        h.machine.resetBaseline(volume: h.volume)
+        h.systemSteps(.up)
+        XCTAssertEqual(h.volume, 0.5 + Harness.step, accuracy: 0.0001, "kept")
+        h.release(.up)
+        h.wait(ms: 100)
+        h.systemSteps(.up)
+        XCTAssertEqual(h.volume, 0.5 + 2 * Harness.step, accuracy: 0.0001, "the release re-arms nothing")
+    }
 }
+

@@ -169,8 +169,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Start touch handler for trackpad (before remote detection so we can wire the callback)
         touchHandler = TouchHandler(cursorController: cursorController)
         touchHandler?.scrollScale = CGFloat(menuBarManager.scrollSpeed.scale)
-        menuBarManager.onTunablesChanged = { [weak self] tunables in
+        // FEAT-10: the volume keys either run mappings (guard reverts AVRCP) or adjust the Mac.
+        pipeline.volumeKeysAdjustSystem = menuBarManager.volumeKeys == .system
+        menuBarManager.onTunablesChanged = { [weak self, weak pipeline] tunables in
             self?.touchHandler?.scrollScale = CGFloat(tunables.scrollSpeed.scale)
+            let toSystem = tunables.volumeKeys == .system
+            if let pipeline = pipeline, pipeline.volumeKeysAdjustSystem != toSystem {
+                // The pipeline first releases a held key's guard, then the guard is reset.
+                pipeline.volumeKeysAdjustSystem = toSystem
+                VolumeRevertGuard.shared.volumeKeyModeChanged()
+            }
         }
         // Multi-finger (≥3) pinch-in opens the remote control panel. Detection accepts 3+
         // because the small trackpad reports a 4th contact unreliably.
