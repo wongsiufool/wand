@@ -5,6 +5,7 @@
 #
 # Usage:
 #   NOTARY_PROFILE=wand-notary ./create_dmg.sh   # release: Developer ID + notarize + staple
+#   DEVID_TEST=1 ./create_dmg.sh                 # test build: Developer ID signed, not notarized
 #   ALLOW_ADHOC=1 ./create_dmg.sh                # local development build, ad-hoc signed
 #   SIGN_IDENTITY="Developer ID Application: ..." NOTARY_PROFILE=... ./create_dmg.sh
 #
@@ -17,6 +18,12 @@
 #     keychain and NOTARY_PROFILE. It never falls back to ad-hoc signing.
 #   - ALLOW_ADHOC=1 is the only way to get an ad-hoc build. It may come from a dirty tree, is
 #     not notarized, and is named Wand-<version>-adhoc.dmg. It only runs on this Mac.
+#   - DEVID_TEST=1 is a test build signed with the keychain's Developer ID Application identity
+#     (hardened runtime, the exact entitlements, signed DMG). Its designated requirement is the
+#     bundle id + team, so Accessibility / Input Monitoring grants survive installing the next
+#     test build (an ad-hoc build's cdhash changes every time). Not notarized: no NOTARY_PROFILE,
+#     may come from a dirty tree, no build-number gate, no Gatekeeper check. Named
+#     Wand-<version>-devtest.dmg. ALLOW_ADHOC=1 and DEVID_TEST=1 together is an error.
 #   - Every run compiles from scratch (fresh SwiftPM scratch path) and assembles the app in a
 #     fresh temporary directory; nothing from ./Wand, ./Wand.app or .build is reused.
 #   - The final DMG is mounted and the app inside it is checked: universal binary, strict
@@ -49,7 +56,34 @@ fi
 VERSION="$FILE_VERSION"
 wand_check_tag "$SCRIPT_DIR" "$VERSION"
 
-if [ "${ALLOW_ADHOC:-}" = "1" ]; then
+# The keychain's Developer ID Application identity (SIGN_IDENTITY, if set, must be one).
+find_developer_id() {
+    local ids
+    ids="$(security find-identity -v -p codesigning 2>/dev/null | grep '"Developer ID Application: ' || true)"
+    if [ -z "${SIGN_IDENTITY:-}" ]; then
+        SIGN_IDENTITY="$(head -1 <<<"$ids" | grep -o '"[^"]*"' | tr -d '"' || true)"
+        if [ -z "$SIGN_IDENTITY" ]; then
+            fail "No Developer ID Application certificate in the keychain. Releases and devtest builds are never ad-hoc signed; set ALLOW_ADHOC=1 for a local build."
+        fi
+    elif ! grep -Fq -- "\"$SIGN_IDENTITY\"" <<<"$ids" && ! grep -Fq -- " $SIGN_IDENTITY " <<<"$ids"; then
+        fail "SIGN_IDENTITY '$SIGN_IDENTITY' is not a valid Developer ID Application identity in the keychain."
+    fi
+}
+
+if [ "${ALLOW_ADHOC:-}" = "1" ] && [ "${DEVID_TEST:-}" = "1" ]; then
+    fail "ALLOW_ADHOC=1 and DEVID_TEST=1 are mutually exclusive: pick an ad-hoc build or a Developer ID test build."
+fi
+
+if [ "${DEVID_TEST:-}" = "1" ]; then
+    MODE="devtest"
+    find_developer_id
+    ARTIFACT_BASE="${APP_NAME}-${VERSION}-devtest"
+    echo "⚠️  DEVID_TEST=1: Developer ID signed test build — not notarized."
+    echo "Signing identity: $SIGN_IDENTITY"
+    if [ -n "${NOTARY_PROFILE:-}" ]; then
+        echo "    (NOTARY_PROFILE is ignored for devtest builds)"
+    fi
+elif [ "${ALLOW_ADHOC:-}" = "1" ]; then
     MODE="adhoc"
     SIGN_IDENTITY="-"
     ARTIFACT_BASE="${APP_NAME}-${VERSION}-adhoc"
@@ -63,17 +97,7 @@ else
         git status --short >&2
         fail "Working tree has uncommitted changes. Commit them for a release, or set ALLOW_ADHOC=1 for a local development build."
     fi
-    DEVELOPER_IDS="$(security find-identity -v -p codesigning 2>/dev/null \
-        | grep '"Developer ID Application: ' || true)"
-    if [ -z "${SIGN_IDENTITY:-}" ]; then
-        SIGN_IDENTITY="$(head -1 <<<"$DEVELOPER_IDS" | grep -o '"[^"]*"' | tr -d '"' || true)"
-        if [ -z "$SIGN_IDENTITY" ]; then
-            fail "No Developer ID Application certificate in the keychain. Releases are never ad-hoc signed; set ALLOW_ADHOC=1 for a local build."
-        fi
-    elif ! grep -Fq -- "\"$SIGN_IDENTITY\"" <<<"$DEVELOPER_IDS" \
-        && ! grep -Fq -- " $SIGN_IDENTITY " <<<"$DEVELOPER_IDS"; then
-        fail "SIGN_IDENTITY '$SIGN_IDENTITY' is not a valid Developer ID Application identity in the keychain."
-    fi
+    find_developer_id
     if [ -z "${NOTARY_PROFILE:-}" ]; then
         fail "NOTARY_PROFILE is not set. A release must be notarized (see the header for creating a profile), or set ALLOW_ADHOC=1 for a local build."
     fi
@@ -112,7 +136,8 @@ mkdir -p "$WORK/tmp"
 TMPDIR="$WORK/tmp" WAND_SCRATCH_PATH="$WORK/spm" WAND_OUTPUT="$WORK/$APP_NAME" ./build.sh
 
 # 2. Assemble + sign the app in a fresh directory.
-BINARY="$WORK/$APP_NAME" OUTPUT_DIR="$WORK/app" SIGN_IDENTITY="$SIGN_IDENTITY" ./create_app_bundle.sh
+SIGN_TIMESTAMP="$([ "$MODE" = devtest ] && echo none || true)" \
+    BINARY="$WORK/$APP_NAME" OUTPUT_DIR="$WORK/app" SIGN_IDENTITY="$SIGN_IDENTITY" ./create_app_bundle.sh
 APP_BUNDLE="$WORK/app/${APP_NAME}.app"
 SOURCE_COMMIT="$(plutil -extract WandSourceCommit raw -o - "$APP_BUNDLE/Contents/Info.plist")"
 
@@ -131,7 +156,12 @@ hdiutil create \
     -format UDZO \
     "$DMG" >/dev/null
 
-# 4. Release only: sign the DMG, notarize, staple, and require Gatekeeper to accept it.
+# 4. Devtest: sign the DMG. Release: sign it, notarize, staple, and require Gatekeeper to accept it.
+if [ "$MODE" = "devtest" ]; then
+    echo "Signing ${DMG_NAME}..."
+    codesign --timestamp=none --sign "$SIGN_IDENTITY" "$DMG"
+    codesign --verify --strict "$DMG" || fail "DMG signature does not verify"
+fi
 if [ "$MODE" = "release" ]; then
     echo "Signing ${DMG_NAME}..."
     codesign --timestamp --sign "$SIGN_IDENTITY" "$DMG"
@@ -176,10 +206,13 @@ codesign --verify --strict --deep "$FINAL_APP" || fail "App signature does not v
 SIGN_INFO="$(codesign -dvv "$FINAL_APP" 2>&1)"
 grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]*\([^)]*runtime' <<<"$SIGN_INFO" \
     || fail "App is not signed with the hardened runtime"
-if [ "$MODE" = "release" ]; then
+if [ "$MODE" = "release" ] || [ "$MODE" = "devtest" ]; then
     grep -Fq "Authority=$SIGN_IDENTITY" <<<"$SIGN_INFO" || grep -q '^Authority=Developer ID Application: ' <<<"$SIGN_INFO" \
         || fail "App is not signed with a Developer ID Application identity"
-    spctl -a -t exec -vv "$FINAL_APP" || fail "Gatekeeper (spctl) rejects the app"
+    # Not notarized, so Gatekeeper would reject a devtest app; that check is release-only.
+    if [ "$MODE" = "release" ]; then
+        spctl -a -t exec -vv "$FINAL_APP" || fail "Gatekeeper (spctl) rejects the app"
+    fi
 else
     grep -q '^Signature=adhoc' <<<"$SIGN_INFO" || fail "Expected an ad-hoc signature"
 fi
@@ -210,7 +243,7 @@ version=$VERSION
 build_number=$BUILD_NUMBER
 source_commit=$SOURCE_COMMIT
 mode=$MODE
-signing_identity=$([ "$MODE" = release ] && echo "$SIGN_IDENTITY" || echo ad-hoc)
+signing_identity=$([ "$MODE" = adhoc ] && echo ad-hoc || echo "$SIGN_IDENTITY")
 notarized=$([ "$MODE" = release ] && echo yes || echo no)
 dmg=$DMG_NAME
 dmg_sha256=$DMG_SHA256
@@ -227,5 +260,9 @@ echo "  version $VERSION (build $BUILD_NUMBER), source $SOURCE_COMMIT"
 echo "  sha256 $DMG_SHA256"
 if [ "$MODE" = "adhoc" ]; then
     echo "⚠️  Ad-hoc build: other Macs will refuse to open it. Not for distribution."
+fi
+if [ "$MODE" = "devtest" ]; then
+    echo "⚠️  Devtest build: Developer ID signed but not notarized. Permission grants carry over"
+    echo "    between devtest builds; Gatekeeper on other Macs will block it. Not for distribution."
 fi
 echo "To install: open the DMG and drag ${APP_NAME}.app onto the Applications folder."
