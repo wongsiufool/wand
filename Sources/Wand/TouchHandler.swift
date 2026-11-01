@@ -96,8 +96,8 @@ class TouchHandler {
         router = TouchFrameRouter(
             configuration: configuration,
             queue: DispatchQueue(label: "com.wand.app.touch", qos: .userInteractive),
-            onOutput: { [weak self] output in
-                DispatchQueue.main.async { self?.perform(output) }
+            onOutput: { [weak self] output, generation in
+                DispatchQueue.main.async { self?.perform(output, generation: generation) }
             },
             onProbe: { rmProbe($0) }
         )
@@ -262,7 +262,9 @@ class TouchHandler {
 
     // MARK: - Output (main thread)
 
-    private func perform(_ output: TouchOutput) {
+    private func perform(_ output: TouchOutput, generation: Int) {
+        // CX-09: queued before the device was stopped or restarted → never executed.
+        guard router.isCurrent(generation) else { return }
         onTouchActivity?()
         switch output {
         case let .moveCursor(dx, dy):
