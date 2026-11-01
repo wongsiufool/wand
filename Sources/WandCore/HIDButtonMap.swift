@@ -37,7 +37,7 @@ public enum HIDButtonMap {
         case (0xFF00, 0x01): return "siri"        // Siri button
         case (0xFF00, 0x02): return "siri"        // Siri button (alternative)
         case (0xFF00, 0x03): return "siri"        // Siri button (alternative)
-        case (0xFF00, _): return "siri"           // Any Apple vendor usage = likely Siri (BUG-09)
+        // Other Apple vendor usages are not buttons we know (BUG-09): unmapped, never "siri".
 
         // Telephony Page (0x0B) - sometimes used for Siri
         case (0x0B, 0x21): return "siri"          // Flash

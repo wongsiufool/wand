@@ -47,11 +47,11 @@ final class HIDButtonMapTests: XCTestCase {
         XCTAssertEqual(name(0xFF00, 0x03), "siri")
     }
 
-    /// Records current behavior (BUG-09): every Apple vendor page usage is treated as the Siri
-    /// button, including usages that are not buttons at all. Update when BUG-09 is fixed.
-    func testAppleVendorPageWildcardIsCurrentBehaviorBug09() {
+    /// BUG-09: only the known Apple vendor usages are the Siri button; any other usage on that
+    /// page (battery, touch, status reports …) is unmapped and triggers nothing.
+    func testUnknownAppleVendorUsagesAreUnmappedBug09() {
         for usage: UInt32 in [0x00, 0x04, 0x0B, 0x23, 0xFF, 0xFFFF, UInt32.max] {
-            XCTAssertEqual(name(0xFF00, usage), "siri", String(format: "0xFF00/0x%X", usage))
+            XCTAssertNil(name(0xFF00, usage), String(format: "0xFF00/0x%X", usage))
         }
     }
 

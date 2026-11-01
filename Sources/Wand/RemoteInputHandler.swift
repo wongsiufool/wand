@@ -149,7 +149,13 @@ class RemoteInputHandler {
         let identified = HIDButtonMap.buttonName(page: usagePage, usage: usage)
         rmTrace(String(format: "🎮 HID event: page=0x%X usage=0x%X value=%d → %@",
                        usagePage, usage, intValue, identified ?? "<unmapped>"))
-        guard let buttonName = identified else { return }
+        guard let buttonName = identified else {
+            // BUG-09: unknown Apple vendor usages no longer count as the Siri button.
+            if usagePage == 0xFF00 {
+                rmProbe(String(format: "BUG-09 unknown Apple vendor usage 0x%X value=%d ignored", usage, intValue))
+            }
+            return
+        }
         // Reports of an interface that is no longer attached (closed after its remote left)
         // must not open a press.
         let interface = hidInterfaceID(of: IOHIDElementGetDevice(element))

@@ -19,6 +19,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var remoteDetector: RemoteDetector?
     private var remoteInputHandler: RemoteInputHandler?
     private var mediaKeyInterceptor: MediaKeyInterceptor?
+    private var permissionMonitor: PermissionMonitor?
     private var touchHandler: TouchHandler?
     private var actionExecutor: ActionExecutor?
     /// The remote's whole input path (HID + media-key tap), injected into both adapters.
@@ -161,6 +162,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         interceptor.start()
         mediaKeyInterceptor = interceptor
 
+        // BUG-10: permission / tap / HID status is sampled every 5 s and on wake; a tap or HID
+        // manager that could not start is retried, so granting access needs no restart.
+        let monitor = PermissionMonitor(interceptor: interceptor) { [weak self] in
+            self?.remoteDetector?.stopDetection()
+            self?.remoteDetector?.startDetection()
+        }
+        monitor.start()
+        permissionMonitor = monitor
+
         // Install the CoreAudio volume listener + baseline now, so the first remote volume
         // press already has something to revert AVRCP's system-volume change to.
         VolumeRevertGuard.shared.prewarm()
@@ -195,6 +205,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         VolumeRevertGuard.shared.disarm()
         remoteDetector?.stopDetection()
         touchHandler?.stop()
+        permissionMonitor?.stop()
         mediaKeyInterceptor?.stop()
         rcdController?.exit()
     }

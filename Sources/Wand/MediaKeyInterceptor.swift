@@ -31,7 +31,17 @@ class MediaKeyInterceptor {
         case playPause, next, previous, volumeUp, volumeDown, mute
     }
     
-    func start() {
+    /// Whether the tap exists and is enabled (BUG-10: reported, not assumed).
+    var isRunning: Bool {
+        guard let tap = eventTap else { return false }
+        return CGEvent.tapIsEnabled(tap: tap)
+    }
+
+    /// Create the tap. Idempotent; returns whether the tap is running. A failure is no longer
+    /// silent: it is logged and the permission monitor calls this again every few seconds.
+    @discardableResult
+    func start() -> Bool {
+        if eventTap != nil { return isRunning }
         let eventMask: CGEventMask = 1 << 14 // NX_SYSDEFINED
         
         // HID-level tap intercepts media keys before the system handles them (more reliable than session tap).
@@ -48,7 +58,8 @@ class MediaKeyInterceptor {
             },
             userInfo: Unmanaged.passUnretained(self).toOpaque()
         ) else {
-            return
+            rmDebug("⚠️ media-key event tap could not be created (AX=\(AXIsProcessTrusted()), listen=\(CGPreflightListenEventAccess()))")
+            return false
         }
         
         eventTap = tap
@@ -59,6 +70,8 @@ class MediaKeyInterceptor {
             CGEvent.tapEnable(tap: tap, enable: true)
         }
         
+        rmDebug("🎹 media-key event tap created (enabled=\(CGEvent.tapIsEnabled(tap: tap)))")
+
         // Re-enable tap after sleep/wake (system often disables taps during sleep).
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
@@ -67,6 +80,7 @@ class MediaKeyInterceptor {
         ) { [weak self] _ in
             self?.reenableTap()
         }
+        return isRunning
     }
     
     func stop() {

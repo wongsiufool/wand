@@ -14,16 +14,10 @@ func tr(_ key: String) -> String {
     NSLocalizedString(key, comment: "")
 }
 
-struct LearnedShortcut: Codable, Equatable {
-    let keyCode: UInt16
-    let flagsRawValue: UInt64
-    let label: String
-
+// LearnedShortcut / TextActionSpec and their persistence live in WandCore (MappingConfig).
+extension LearnedShortcut {
     var cgFlags: CGEventFlags { CGEventFlags(rawValue: flagsRawValue) }
 }
-
-enum TextActionSuffix: String, Codable { case none, space, enter }
-struct TextActionSpec: Codable, Equatable { let text: String; let suffix: TextActionSuffix }
 
 /// Localized menu/panel title; the case set and persistence live in WandCore.
 extension RemoteAction {
@@ -90,12 +84,17 @@ extension RemoteAction {
     }
 }
 
-/// Discovers installed .app bundles to populate the panel's app picker.
+/// Discovers installed .app bundles to populate the panel's app picker (NEW-22). Scanning
+/// touches the disk and reads every Info.plist, so it runs on a background queue; the main
+/// thread only reads the last result. Refreshed at launch and whenever the panel opens.
 enum InstalledApps {
     struct App {
         let name: String
         let bundleID: String
     }
+
+    /// Posted on the main thread when a scan finished with a different app list.
+    static let didChangeNotification = Notification.Name("WandInstalledAppsDidChange")
 
     private static let searchRoots: [URL] = [
         URL(fileURLWithPath: "/Applications"),
@@ -103,11 +102,54 @@ enum InstalledApps {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications"),
     ]
 
-    /// Scanning touches the disk and reads every Info.plist, so scan once per process.
-    private static var cache: [App]?
+    private static let scanQueue = DispatchQueue(label: "com.wand.app-scan", qos: .utility)
+    /// Last scan result (main thread only). Empty until the first scan finishes.
+    private static var cache: [App] = []
+    /// Bundle ID → display name for apps outside the scanned roots (main thread only).
+    private static var extraNames: [String: String] = [:]
+    /// Whether a scan is running (main thread only); a refresh meanwhile is coalesced into it.
+    private static var scanning = false
 
+    /// Installed apps from the last scan; never touches the disk.
     static func all() -> [App] {
-        if let cache { return cache }
+        dispatchPrecondition(condition: .onQueue(.main))
+        return cache
+    }
+
+    /// Rescan in the background; `all()` keeps returning the previous list until it finishes.
+    static func refresh() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard !scanning else { return }
+        scanning = true
+        scanQueue.async {
+            let apps = scan()
+            DispatchQueue.main.async {
+                scanning = false
+                let changed = apps.map(\.bundleID) != cache.map(\.bundleID) || apps.map(\.name) != cache.map(\.name)
+                cache = apps
+                extraNames.removeAll()
+                if changed {
+                    rmDebug("📦 installed apps scanned: \(apps.count)")
+                    NotificationCenter.default.post(name: didChangeNotification, object: nil)
+                }
+            }
+        }
+    }
+
+    /// Resolve a bundle ID to a display name from the scan, falling back to a Launch Services
+    /// lookup (no directory scan; remembered) for apps outside the scanned roots, then to the
+    /// bare identifier if it isn't installed at all.
+    static func displayName(forBundleID id: String) -> String {
+        dispatchPrecondition(condition: .onQueue(.main))
+        if let app = cache.first(where: { $0.bundleID == id }) { return app.name }
+        if let name = extraNames[id] { return name }
+        let name = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
+            .map { FileManager.default.displayName(atPath: $0.path) } ?? id
+        extraNames[id] = name
+        return name
+    }
+
+    private static func scan() -> [App] {
         var seen = Set<String>()
         var apps: [App] = []
         for root in searchRoots {
@@ -117,16 +159,7 @@ enum InstalledApps {
             }
         }
         apps.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        cache = apps
         return apps
-    }
-
-    /// Resolve a bundle ID to a display name, falling back to a live lookup for apps outside
-    /// the scanned roots, then to the bare identifier if it isn't installed at all.
-    static func displayName(forBundleID id: String) -> String {
-        if let app = all().first(where: { $0.bundleID == id }) { return app.name }
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return id }
-        return FileManager.default.displayName(atPath: url.path)
     }
 
     /// One level deep: picks up /Applications/Utilities/* without descending into app bundles.
@@ -188,8 +221,6 @@ class MenuBarManager {
     // Scroll speed (used for trackpad scroll scale; no menu, native multitouch)
     private(set) var scrollSpeed: ScrollSpeed = .medium
 
-    /// Shared cursor state (owned by the app delegate) so cursor-nudge actions stay consistent
-    /// with the trackpad path — same clamping, same multi-display handling.
     /// Runs mapped actions (synthetic keys, text, clicks, cursor nudges, opening apps).
     var actionExecutor: ActionExecutor?
 
@@ -221,11 +252,8 @@ class MenuBarManager {
         self.statusMenuItem = NSMenuItem(title: tr("status.disconnected"), action: nil, keyEquivalent: "")
 
         migrateFromLegacyDomain()
-        loadMappings()
-        loadLearnedShortcuts()
-        loadDoubleClickMappings()
-        loadTextActions()
-        loadAppActions()
+        loadConfiguration()
+        InstalledApps.refresh()
         // Swipe-to-action was removed (gliding is purely cursor movement now) — drop the
         // stale persisted mappings so they don't linger in the prefs domain.
         UserDefaults.standard.removeObject(forKey: "swipeMappings")
@@ -240,81 +268,48 @@ class MenuBarManager {
     
     /// One-time carry-over from the app's previous bundle id (com.mavrick.app) after the rename
     /// to Wand (com.wand.app). UserDefaults is keyed by bundle id, so without this the rename
-    /// would look like a fresh install and drop every saved mapping.
-    ///
-    /// Gated by a dedicated sentinel key, NOT a business key: loadMappings() writes
-    /// "buttonMappings" back on every launch, so using it as the sentinel would mark migration
-    /// "done" after the first launch even when other keys were never copied. Copies per-key
-    /// (only keys the new domain doesn't have yet), so a partially-migrated install gets its
-    /// remaining keys backfilled on the next launch without overwriting anything newer.
+    /// would look like a fresh install and drop every saved mapping. Rules: MappingConfigStore.
     private func migrateFromLegacyDomain() {
-        let current = UserDefaults.standard
-        guard !current.bool(forKey: "legacyDomainMigrated"),
-              let legacy = UserDefaults(suiteName: "com.mavrick.app") else { return }
-        let keys = ["buttonMappings", "doubleClickMappings",
-                    "learnedShortcuts", "textActions", "appActions",
-                    "dpadStep", "tapToClickEnabled"]
-        var copied: [String] = []
-        for key in keys where current.object(forKey: key) == nil && legacy.object(forKey: key) != nil {
-            current.set(legacy.object(forKey: key), forKey: key)
-            copied.append(key)
-        }
-        current.set(true, forKey: "legacyDomainMigrated")
+        let copied = MappingConfigStore.migrateLegacyDomain(into: UserDefaults.standard,
+                                                            from: UserDefaults(suiteName: "com.mavrick.app"))
         if !copied.isEmpty { rmDebug("🔀 已从旧 bundle id com.mavrick.app 迁移: \(copied.joined(separator: ", "))") }
     }
 
-    private func loadMappings() {
-        // Resolution rules (legacy migration, drop unknown, backfill defaults, force select)
-        // live in WandCore.MappingResolver; this side only does the UserDefaults I/O.
-        let saved = UserDefaults.standard.dictionary(forKey: "buttonMappings") as? [String: String]
-        buttonMappings = MappingResolver.resolveButtonMappings(saved: saved)
-        saveMappings()   // persist the migrated rawValues in the new form
-    }
-    
-    private func saveMappings() {
-        var toSave: [String: String] = [:]
-        for (button, action) in buttonMappings {
-            toSave[button] = action.rawValue
+    /// Load every mapping table (NEW-12): versioned, each entry decoded on its own, actions whose
+    /// data is missing reset to none. Decoding and migration rules live in MappingConfigStore.
+    private func loadConfiguration() {
+        let result = MappingConfigStore.load(from: UserDefaults.standard)
+        for problem in result.problems { rmDebug("NEW-12 ⚠️ mapping config: \(problem)") }
+        let layer = result.configuration.global
+        buttonMappings = layer.buttonMappings
+        doubleClickMappings = layer.doubleClickMappings
+        learnedShortcuts = layer.learnedShortcuts
+        textActions = layer.textActions
+        appActions = layer.appActions
+        if result.needsSave {
+            MappingConfigStore.save(result.configuration, to: UserDefaults.standard)
+            rmDebug("NEW-12 mapping config saved as schema v\(MappingConfigStore.currentSchemaVersion) (was v\(result.storedSchemaVersion))")
         }
-        UserDefaults.standard.set(toSave, forKey: "buttonMappings")
     }
 
-    private func loadLearnedShortcuts() {
-        guard let data = UserDefaults.standard.data(forKey: "learnedShortcuts"),
-              let decoded = try? JSONDecoder().decode([String: LearnedShortcut].self, from: data) else { return }
-        learnedShortcuts = decoded
+    private func saveMappings() {
+        MappingConfigStore.saveButtonMappings(buttonMappings, to: UserDefaults.standard)
     }
 
     private func saveLearnedShortcuts() {
-        guard let data = try? JSONEncoder().encode(learnedShortcuts) else { return }
-        UserDefaults.standard.set(data, forKey: "learnedShortcuts")
-    }
-
-    private func loadDoubleClickMappings() {
-        guard let saved = UserDefaults.standard.dictionary(forKey: "doubleClickMappings") as? [String: String] else { return }
-        doubleClickMappings = MappingResolver.resolveDoubleClickMappings(saved: saved)
-        saveDoubleClickMappings()   // converge migrated rawValues to the new form
+        MappingConfigStore.saveLearnedShortcuts(learnedShortcuts, to: UserDefaults.standard)
     }
 
     private func saveDoubleClickMappings() {
-        UserDefaults.standard.set(doubleClickMappings.mapValues(\.rawValue), forKey: "doubleClickMappings")
+        MappingConfigStore.saveDoubleClickMappings(doubleClickMappings, to: UserDefaults.standard)
     }
 
-    private func loadTextActions() {
-        guard let data = UserDefaults.standard.data(forKey: "textActions"),
-              let decoded = try? JSONDecoder().decode([String: TextActionSpec].self, from: data) else { return }
-        textActions = decoded
-    }
     private func saveTextActions() {
-        if let data = try? JSONEncoder().encode(textActions) { UserDefaults.standard.set(data, forKey: "textActions") }
+        MappingConfigStore.saveTextActions(textActions, to: UserDefaults.standard)
     }
 
-    private func loadAppActions() {
-        guard let saved = UserDefaults.standard.dictionary(forKey: "appActions") as? [String: String] else { return }
-        appActions = saved
-    }
     private func saveAppActions() {
-        UserDefaults.standard.set(appActions, forKey: "appActions")
+        MappingConfigStore.saveAppActions(appActions, to: UserDefaults.standard)
     }
     
     /// Procedurally draw the menu-bar icon — a Siri Remote silhouette: a tall rounded body
@@ -406,6 +401,7 @@ class MenuBarManager {
     }
 
     func showRemotePanel() {
+        InstalledApps.refresh()   // background; the picker shows the cached list meanwhile
         if remotePanelController == nil {
             remotePanelController = RemotePanelController(manager: self)
         }
