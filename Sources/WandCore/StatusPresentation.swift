@@ -259,8 +259,9 @@ public struct OnboardingChecklist: Equatable {
         /// Several remotes (3b): the expanded one's prompts.
         case pressThisRemote
         case swipeThisRemote
-        /// Swiping this remote hands it the pointer (11.2 item 13).
-        case swipeTakesCursor
+        /// Another remote's touch surface moves the pointer; this one's is not checked
+        /// (11.2 item 13: only one works at a time).
+        case noCursor
     }
 
     /// One sub-step line: state dot, key, value.
@@ -291,6 +292,8 @@ public struct OnboardingChecklist: Equatable {
         case requiredMissing
         /// Both granted; the media-key tap is not running yet.
         case requiredDoneTapPending
+        /// Several remotes: permissions and tap fine, no remote checked yet (no hint).
+        case remotesPending
         case allDone
     }
 
@@ -355,7 +358,7 @@ public struct OnboardingChecklist: Equatable {
         let permissionsFooter: Footer = !(ax && im == .granted) ? .requiredMissing : (tap ? .allDone : .requiredDoneTapPending)
         // With several remotes "All set" also waits for the Siri Remote row (D, "已就绪判定").
         if permissionsFooter == .allDone, let multi = remotes, !multi.isReady {
-            footer = .requiredDoneTapPending
+            footer = .remotesPending
         } else {
             footer = permissionsFooter
         }

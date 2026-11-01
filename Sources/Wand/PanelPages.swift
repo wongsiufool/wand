@@ -125,8 +125,10 @@ final class PanelListView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         let field = NSTextField(labelWithString: text)
         field.lineBreakMode = .byTruncatingTail
         field.font = .systemFont(ofSize: 12.5, weight: id == "key" ? .medium : .regular)
-        field.textColor = (id == "profile" || (id != "key" && text == "—") || (id == "single" && label.isEmpty)) ? WandColors.secondaryText : .labelColor
-        let cell = NSTableCellView()
+        let secondary = id == "profile" || (id != "key" && text == "—") || (id == "single" && label.isEmpty)
+        field.textColor = secondary ? WandColors.secondaryText : .labelColor
+        let cell = ListCellView()
+        cell.restingColor = field.textColor ?? .labelColor
         field.translatesAutoresizingMaskIntoConstraints = false
         cell.addSubview(field)
         cell.textField = field
@@ -141,7 +143,7 @@ final class PanelListView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     /// P1: the selected row always shows (accent when the list has focus, a soft accent when
     /// the selection came from the diagram), never mistaken for a zebra stripe.
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        ListRowView()
+        PanelSelectionRowView()
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
@@ -153,7 +155,18 @@ final class PanelListView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     func focus() { window?.makeFirstResponder(table) }
 }
 
-private final class ListRowView: NSTableRowView {
+/// A list cell whose text turns white on the accent selection ("Not set" included), and back
+/// to its own color otherwise.
+private final class ListCellView: NSTableCellView {
+    var restingColor: NSColor = .labelColor
+
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { textField?.textColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : restingColor }
+    }
+}
+
+/// Selection that always shows (design QA P1 / P13): accent with focus, a soft accent without.
+final class PanelSelectionRowView: NSTableRowView {
     override func drawSelection(in dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: 4, dy: 1)
         (isEmphasized ? NSColor.controlAccentColor : NSColor.controlAccentColor.withAlphaComponent(0.18)).setFill()

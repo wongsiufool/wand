@@ -374,7 +374,7 @@
 "onboarding.remote.missing.separator" = ", ";
 "onboarding.step.pressThisRemote" = "Press any button on this remote…";
 "onboarding.step.swipeThisRemote" = "Swipe on this remote’s touch surface…";
-"onboarding.step.swipeTakesCursor" = "Swipe on this remote’s touch surface; the pointer will follow it…";
+"onboarding.step.noCursor" = "Not moving the pointer (only one remote can at a time)";
 "onboarding.multi.a11y.list" = "Connected remotes";
 "onboarding.multi.a11y.expanded" = "expanded";
 "onboarding.multi.a11y.collapsed" = "collapsed";

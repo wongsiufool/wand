@@ -77,7 +77,8 @@ public struct OnboardingMultiSummary: Equatable {
         public let missing: [Missing]
         public let battery: RemoteBattery
         public let drivesCursor: Bool
-        /// Shown when expanded: buttons, touch surface, battery ("device found" is the row itself).
+        /// Shown when expanded: buttons, touch surface (or "not moving the pointer"), battery
+        /// ("device found" is the row itself).
         public let steps: [OnboardingChecklist.StepLine]
     }
 
@@ -89,9 +90,10 @@ public struct OnboardingMultiSummary: Equatable {
     public var isReady: Bool { readyCount > 0 }
 
     /// `checks`: this connection's ledger entry of each remote (CX-11); `cursorDevice`: the
-    /// remote whose touch surface drives the pointer. A touch is only counted from that one,
-    /// so the others ask to be swiped, which hands them the pointer (11.2 item 13, the
-    /// "can switch the pointer" wording).
+    /// remote whose touch surface drives the pointer. Only one touch surface works at a time
+    /// (11.2 item 13, decided: the "does not move the pointer" wording; switching is NEW-27),
+    /// so the others show "Not moving the pointer" (grey ring), and their touch surface is not
+    /// part of their check: buttons alone make them ready.
     public init(state: OnboardingMultiState, remotes: [OnboardingRemote],
                 checks: (DeviceID) -> OnboardingCheckLedger.Checks, cursorDevice: DeviceID?) {
         let byID = Dictionary(remotes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -99,17 +101,20 @@ public struct OnboardingMultiSummary: Equatable {
         let ordinals = RemoteNaming.ordinals(ordered.map { (id: $0.id, model: $0.model) })
         rows = ordered.map { remote in
             let c = checks(remote.id)
+            let movesPointer = remote.id == cursorDevice
             var missing: [Missing] = []
             if c.firstButton == nil { missing.append(.keys) }
-            if !c.touchSeen { missing.append(.touch) }
+            if movesPointer && !c.touchSeen { missing.append(.touch) }
             let expanded = state.expanded == remote.id
             var steps: [OnboardingChecklist.StepLine] = []
             if expanded {
                 steps.append(c.firstButton.map { .init(.ok, .keyReceived($0)) } ?? .init(.wait, .pressThisRemote))
-                if c.touchSeen {
+                if !movesPointer {
+                    steps.append(.init(.todo, .noCursor))
+                } else if c.touchSeen {
                     steps.append(.init(.ok, .touchReceived))
                 } else {
-                    steps.append(.init(.wait, remote.id == cursorDevice ? .swipeThisRemote : .swipeTakesCursor))
+                    steps.append(.init(.wait, .swipeThisRemote))
                 }
                 if case .percent = remote.battery {
                     steps.append(.init(remote.battery.isLow ? .warn : .ok, .battery(remote.battery)))
