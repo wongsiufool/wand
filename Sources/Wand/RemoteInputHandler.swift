@@ -97,6 +97,8 @@ class RemoteInputHandler {
             // Held buttons get a synthesized up (a drag is released), parked double-click singles
             // are dropped, held media-key events are handed back to the system.
             pipeline.remoteDisconnected()
+            // The synthesized ups above don't reach the volume guard; release its held keys too.
+            VolumeRevertGuard.shared.disarm()
             for d in devices {
                 IOHIDDeviceRegisterInputValueCallback(d, nil, nil)
                 IOHIDDeviceUnscheduleFromRunLoop(d, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
@@ -196,10 +198,12 @@ class RemoteInputHandler {
         let disposition = pipeline.handleHID(source: source, button: buttonName, phase: intValue == 1 ? .down : .up)
 
         // Volume keys on the Siri Remote also travel over BT AVRCP absolute-volume, which
-        // coreaudiod honors below cghidEventTap. Arm the revert guard on every press so the
-        // CoreAudio listener snaps the level back to the pre-press value.
-        if disposition == .logicalDown && (buttonName == "volumeUp" || buttonName == "volumeDown") {
-            VolumeRevertGuard.shared.armFromRemoteButton()
+        // coreaudiod honors below cghidEventTap. The revert guard stays armed while the key is
+        // held (NEW-10) so the CoreAudio listener snaps the level back to the pre-press value.
+        if buttonName == "volumeUp" || buttonName == "volumeDown" {
+            let direction: VolumeDirection = buttonName == "volumeUp" ? .up : .down
+            if disposition == .logicalDown { VolumeRevertGuard.shared.remoteButtonPressed(direction) }
+            if disposition == .logicalUp { VolumeRevertGuard.shared.remoteButtonReleased(direction) }
         }
     }
 
