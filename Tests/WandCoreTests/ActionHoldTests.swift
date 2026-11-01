@@ -164,4 +164,39 @@ final class ActionHoldTests: XCTestCase {
         scheduler.advance(to: 1)
         XCTAssertEqual(count, 2, "only the immediate fires")
     }
+
+    // MARK: Picker footer (D1, F3)
+
+    func testVoiceSearchIsPendingUntilAPick() {
+        var footer = PickerTriggerMode(initial: .tap)
+        footer.searchChanged("语音")
+        XCTAssertEqual(footer.mode, .hold)
+        XCTAssertTrue(footer.showsVoiceTip)
+        XCTAssertNil(footer.modeToWrite(picked: nil), "esc / click outside: the target keeps Tap")
+        XCTAssertEqual(footer.modeToWrite(picked: .rightCmd), .hold, "written with the pick")
+        XCTAssertNil(footer.modeToWrite(picked: RemoteAction.none))
+    }
+
+    func testLeavingTheVoiceSearchRestoresUnlessTheUserChose() {
+        var footer = PickerTriggerMode(initial: .tap)
+        footer.searchChanged("voice")
+        footer.searchChanged("enter")
+        XCTAssertEqual(footer.mode, .tap)
+        XCTAssertFalse(footer.showsVoiceTip)
+        footer.searchChanged("听写")
+        footer.choose(.hold)
+        XCTAssertFalse(footer.showsVoiceTip)
+        footer.searchChanged("")
+        XCTAssertEqual(footer.mode, .hold, "the user's choice stands")
+        XCTAssertEqual(footer.modeToWrite(picked: .fn), .hold)
+    }
+
+    func testAHeldTargetIsNotSwitchedAndUnchangedModeIsNotWritten() {
+        var footer = PickerTriggerMode(initial: .hold)
+        footer.searchChanged("语音")
+        XCTAssertFalse(footer.showsVoiceTip, "already Hold: nothing to switch")
+        XCTAssertNil(footer.modeToWrite(picked: .rightCmd))
+        footer.choose(.tap)
+        XCTAssertEqual(footer.modeToWrite(picked: .rightCmd), .tap)
+    }
 }

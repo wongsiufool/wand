@@ -235,3 +235,47 @@ public final class HoldRepeater {
         tasks.removeAll()
     }
 }
+
+/// The action picker's trigger-mode footer (FEAT-01 D1, design QA F3). It starts at the
+/// target's mode (the inspector's value) and is only a pending value: a voice search switches
+/// it to Hold until the search changes again (unless the user chose a mode meanwhile), and it
+/// is written only together with a picked action — closing the picker (esc, click outside)
+/// leaves the target's mode as it was.
+public struct PickerTriggerMode: Equatable {
+    public private(set) var mode: TriggerMode
+    /// The "voice input usually uses Hold … switched for you" tip is showing.
+    public private(set) var showsVoiceTip = false
+    private let initial: TriggerMode
+    private var autoSwitched = false
+
+    public init(initial: TriggerMode) {
+        self.initial = initial
+        mode = initial
+    }
+
+    public mutating func searchChanged(_ query: String) {
+        let voice = ActionHold.isVoiceQuery(query)
+        if voice, mode == .tap, !autoSwitched {
+            mode = .hold
+            autoSwitched = true
+        } else if !voice, autoSwitched {
+            mode = initial
+            autoSwitched = false
+        }
+        showsVoiceTip = voice && autoSwitched
+    }
+
+    /// The user clicked a segment: their choice stands, the tip goes.
+    public mutating func choose(_ mode: TriggerMode) {
+        self.mode = mode
+        autoSwitched = false
+        showsVoiceTip = false
+    }
+
+    /// The mode to write when the picker closes: with a picked action, the pending mode if it
+    /// differs from the target's; nil (leave it) when nothing was picked or "Not set" was.
+    public func modeToWrite(picked: RemoteAction?) -> TriggerMode? {
+        guard let picked = picked, picked != .none, mode != initial else { return nil }
+        return mode
+    }
+}

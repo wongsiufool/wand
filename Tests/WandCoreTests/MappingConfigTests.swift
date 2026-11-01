@@ -20,7 +20,7 @@ final class MappingConfigTests: XCTestCase {
 
     // MARK: Upgrade from the unversioned format
 
-    func testPreVersioningConfigLoadsUnchangedAndIsStampedV1() {
+    func testPreVersioningConfigLoadsUnchangedAndIsStampedCurrent() {
         let store = MemoryStore([
             "buttonMappings": ["menu": "esc", "siri": "learnedShortcut", "tv": "customText", "power": "openApp"],
             "doubleClickMappings": ["menu": "cmdC"],
@@ -45,10 +45,10 @@ final class MappingConfigTests: XCTestCase {
         XCTAssertEqual(layer.appActions, ["power": "com.apple.Safari"])
 
         Store.save(result.configuration, to: store)
-        XCTAssertEqual(store.values[Store.schemaVersionKey] as? Int, 1)
+        XCTAssertEqual(store.values[Store.schemaVersionKey] as? Int, Store.currentSchemaVersion)
         let reloaded = Store.load(from: store)
         XCTAssertEqual(reloaded.configuration, result.configuration)
-        XCTAssertEqual(reloaded.storedSchemaVersion, 1)
+        XCTAssertEqual(reloaded.storedSchemaVersion, Store.currentSchemaVersion)
         XCTAssertFalse(reloaded.needsSave)
     }
 
@@ -177,14 +177,6 @@ final class MappingConfigTests: XCTestCase {
         let store = MemoryStore()
         Store.saveAppActions(["menu": "com.apple.Notes"], to: store)
         XCTAssertEqual(store.values[Store.schemaVersionKey] as? Int, Store.currentSchemaVersion)
-    }
-
-    func testConfigurationReservesLayersButReadsGlobal() {
-        var config = MappingConfiguration()
-        config.layers[.app(bundleID: "com.apple.Safari")] = MappingLayer(buttonMappings: ["menu": .cmdW])
-        config.global.buttonMappings["menu"] = .tab
-        XCTAssertEqual(config.global.buttonMappings["menu"], .tab)
-        XCTAssertEqual(config.layers.count, 2)
     }
 
     // MARK: Old bundle id (com.mavrick.app)

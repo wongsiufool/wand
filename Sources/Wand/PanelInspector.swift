@@ -33,10 +33,15 @@ extension MenuBarManager {
         // FEAT-01: a held click has no double click (constraint 1): it is kept but not shown.
         let blocked = ActionHold.blocksDoubleClick(singleMode: triggerMode(for: .button(key)), singleAction: single)
         let double = blocked ? .none : mapping(for: .doubleClick(key))
+        // FEAT-02: in an app profile, what is overridden and what is inherited.
+        let inApp = editingProfile != nil
+        let singleOverridden = isOverridden(.button(key)), doubleOverridden = isOverridden(.doubleClick(key))
+        let marker: PanelDiagramView.Marker = !inApp ? .none : (singleOverridden || doubleOverridden) ? .overridden : .inherited
         return .init(single: panelTitle(.button(key)), double: double == .none ? nil : panelTitle(.doubleClick(key)),
                      isEmpty: single == .none,
                      singleTag: ActionHold.tag(triggerMode(for: .button(key)), for: single),
-                     doubleTag: double == .none ? nil : ActionHold.tag(triggerMode(for: .doubleClick(key)), for: double))
+                     doubleTag: double == .none ? nil : ActionHold.tag(triggerMode(for: .doubleClick(key)), for: double),
+                     marker: marker, singleInherited: inApp && !singleOverridden, doubleInherited: inApp && !doubleOverridden)
     }
 }
 
@@ -114,8 +119,9 @@ final class PanelInspectorViewController: NSViewController {
 
     // MARK: Showing a key
 
-    func show(key: String?, outline: RemoteOutline) {
-        if key != self.key {
+    /// `force`: the edited profile changed, so editors of the old one are dropped too.
+    func show(key: String?, outline: RemoteOutline, force: Bool = false) {
+        if key != self.key || force {
             cancelLearning()
             learnField.reset()
             learnFieldTarget = nil
@@ -137,8 +143,10 @@ final class PanelInspectorViewController: NSViewController {
         }
         let title = label(tr(PanelKeyName.stringKey(for: key, outline: outline)), size: 17, weight: .semibold)
         title.setAccessibilityRole(.staticText)
-        let subtitle = label(outline == .gen1 ? String(format: tr("inspector.profile.model"), tr("remote.name.a1513"), tr("inspector.profile.global"))
-                                              : tr("inspector.profile.global"), size: 11.5, color: WandColors.secondaryText)
+        let profileName = manager.editingProfile.flatMap { manager.configuration.app($0)?.name }
+        let profileText = profileName.map { String(format: tr("inspector.profile.app"), $0) } ?? tr("inspector.profile.global")
+        let subtitle = label(outline == .gen1 ? String(format: tr("inspector.profile.model"), tr("remote.name.a1513"), profileText)
+                                              : profileText, size: 11.5, color: WandColors.secondaryText)
         let header = NSStackView(views: [title, subtitle])
         header.orientation = .vertical
         header.alignment = .leading
@@ -152,6 +160,18 @@ final class PanelInspectorViewController: NSViewController {
         stack.addArrangedSubview(group(.single, key: key, manager: manager))
         stack.addArrangedSubview(group(.double, key: key, manager: manager))
 
+        if profileName != nil {
+            // FEAT-02: an app profile reverts to global, it has no factory default of its own.
+            let revert = NSButton(title: tr("inspector.revertKey"), target: self, action: #selector(revertKey))
+            revert.bezelStyle = .rounded
+            revert.controlSize = .small
+            revert.isEnabled = manager.isOverridden(.button(key)) || manager.isOverridden(.doubleClick(key))
+            let footer = NSStackView(views: [NSView(), revert])
+            footer.orientation = .horizontal
+            stack.addArrangedSubview(footer)
+            footer.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40).isActive = true
+            return
+        }
         let factory = MappingLayer.factoryAction(for: .button(key))
         let factoryTitle = factory == .none ? tr("mapping.none") : factory.panelTitle
         // D3: when only the trigger mode differs from the default, say which mode the default is.
@@ -193,6 +213,13 @@ final class PanelInspectorViewController: NSViewController {
             return box
         }
 
+        // FEAT-02, in an app profile: say whether this trigger is overridden or inherited.
+        let profileName = manager.editingProfile.flatMap { manager.configuration.app($0)?.name }
+        let overridden = manager.isOverridden(target)
+        if let name = profileName, overridden {
+            inner.addArrangedSubview(overrideCard(trigger, profile: name, global: manager.globalItem(for: target), target: target, manager: manager))
+        }
+
         let mode = manager.triggerMode(for: target)
         let capability = ActionHold.capability(action)
         let modeControl = NSSegmentedControl(labels: [tr("mode.tap"), tr("mode.hold")],
@@ -223,6 +250,19 @@ final class PanelInspectorViewController: NSViewController {
         actionButtons[trigger] = button
         inner.addArrangedSubview(button)
         button.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
+
+        if let name = profileName, !overridden {
+            let tag = NSTextField(labelWithString: tr("profile.inheritedGlobal"))
+            tag.font = .systemFont(ofSize: 10.5)
+            tag.textColor = WandColors.secondaryText
+            let link = linkButton(String(format: tr(trigger == .single ? "profile.overrideLink.single" : "profile.overrideLink.double"), name),
+                                  action: trigger == .single ? #selector(overrideSingle) : #selector(overrideDouble))
+            let row = NSStackView(views: [tag, NSView(), link])
+            row.orientation = .horizontal
+            row.spacing = 6
+            inner.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
+        }
 
         switch action {
         case .learnedShortcut: addLearnEditor(to: inner, target: target, manager: manager)
@@ -273,8 +313,8 @@ final class PanelInspectorViewController: NSViewController {
         let picker = ActionPickerController(targetTitle: name, current: manager.mapping(for: target), mode: manager.triggerMode(for: target),
                                             height: max(placement.height, 200)) { [weak self] action, mode in
             self?.popover?.close()
-            // The footer's mode is the inspector's: it lands with the action (FEAT-01, D1).
-            if action != .none, manager.triggerMode(for: target) != mode { manager.setTriggerMode(mode, for: target) }
+            // The footer's mode is the inspector's: it lands with the action (FEAT-01, D1, F3).
+            if let mode = mode { manager.setTriggerMode(mode, for: target) }
             self?.pick(action, for: target)
         }
         let popover = NSPopover()
@@ -322,6 +362,65 @@ final class PanelInspectorViewController: NSViewController {
         rebuild()
         onChange?()
     }
+
+    // MARK: App profiles (FEAT-02)
+
+    /// "● Click overridden in Keynote · Global: Enter  [Revert]" (design ③).
+    private func overrideCard(_ trigger: PanelTrigger, profile: String, global: MappingItem, target: MappingTarget,
+                              manager: MenuBarManager) -> NSView {
+        let dot = OverrideDotView()
+        let title = label(String(format: tr(trigger == .single ? "profile.overridden" : "profile.overridden.double"), profile),
+                          size: 12, weight: .medium)
+        let globalTitle = global.action == .none ? tr("mapping.none")
+            : global.action.isModifierKey ? global.action.panelTitle : manager.displayTitle(for: global.action, target: target, item: global)
+        let detail = label(String(format: tr("profile.globalValue"), globalTitle), size: 11, color: WandColors.secondaryText)
+        // Wrap beside the Revert button instead of being clipped by it.
+        title.preferredMaxLayoutWidth = 125
+        detail.preferredMaxLayoutWidth = 125
+        let text = NSStackView(views: [title, detail])
+        text.orientation = .vertical
+        text.alignment = .leading
+        text.spacing = 1
+        let revert = NSButton(title: tr("profile.revert"), target: self, action: trigger == .single ? #selector(revertSingle) : #selector(revertDouble))
+        revert.bezelStyle = .rounded
+        revert.controlSize = .small
+        if #available(macOS 11.0, *) { revert.image = NSImage(systemSymbolName: "arrow.uturn.backward", accessibilityDescription: nil) }
+        revert.imagePosition = .imageLeading
+        revert.setAccessibilityLabel(String(format: tr("profile.revert.a11y"), tr(trigger == .single ? "trigger.single" : "trigger.double")))
+        let row = NSStackView(views: [dot, text, NSView(), revert])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 6
+        let card = PanelGroupBox()
+        card.setContent(row)
+        return card
+    }
+
+    @objc private func revertSingle() { revert(.single) }
+    @objc private func revertDouble() { revert(.double) }
+
+    private func revert(_ trigger: PanelTrigger) {
+        guard let key = key else { return }
+        cancelLearning()
+        pendingEditor[trigger.target(key)] = nil
+        manager?.revert(trigger.target(key))
+        rebuild()
+        onChange?()
+    }
+
+    /// "Revert This Key to Global": both triggers inherit again.
+    @objc private func revertKey() {
+        guard let key = key else { return }
+        cancelLearning()
+        pendingEditor.removeAll()
+        manager?.revert(.button(key))
+        manager?.revert(.doubleClick(key))
+        rebuild()
+        onChange?()
+    }
+
+    @objc private func overrideSingle() { openPicker(.single) }
+    @objc private func overrideDouble() { openPicker(.double) }
 
     // MARK: Trigger mode (FEAT-01)
 
@@ -844,4 +943,14 @@ enum ShortcutLearning {
         UInt16(kVK_Shift): tr("key.leftShift"), UInt16(kVK_RightShift): tr("key.rightShift"),
         UInt16(kVK_Option): tr("key.leftOption"), UInt16(kVK_RightOption): tr("key.rightOption"),
     ]
+}
+
+/// The 6 pt accent dot of an override (design ③).
+final class OverrideDotView: NSView {
+    override var intrinsicContentSize: NSSize { NSSize(width: 6, height: 6) }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.controlAccentColor.setFill()
+        NSBezierPath(ovalIn: bounds).fill()
+    }
 }
