@@ -363,3 +363,23 @@
 "alias.ctrlC" = "中断, 停止, interrupt, stop";
 "alias.shiftTab" = "模式, mode";
 "alias.tab" = "补全, complete";
+
+/* 多台遥控器引导（3b，设计稿 v22 ⑫ OnboardingMulti） */
+"onboarding.multi.hint" = "%d 台已连接。按哪台的键，下面就展开哪台；也可以点一行手动展开。";
+"onboarding.multi.progress" = "%1$d / %2$d 台检查完";
+"onboarding.remote.ready" = "已就绪";
+"onboarding.remote.missing" = "还差：%@";
+"onboarding.remote.missing.keys" = "按键";
+"onboarding.remote.missing.touch" = "触控板";
+"onboarding.remote.missing.separator" = "、";
+"onboarding.step.pressThisRemote" = "按一下这台的任意键…";
+"onboarding.step.swipeThisRemote" = "在这台的触控板上滑动一下…";
+"onboarding.step.swipeTakesCursor" = "在这台的触控板上滑动一下，光标会改由这台控制…";
+"onboarding.multi.a11y.list" = "已连接的遥控器";
+"onboarding.multi.a11y.expanded" = "已展开";
+"onboarding.multi.a11y.collapsed" = "已收起";
+"remote.family" = "Siri Remote";
+"remote.gen.a1513" = "第一代";
+"remote.gen.a2540" = "第二代";
+"remote.gen.a2854" = "第三代";
+"remote.gen.unknown" = "未知型号";

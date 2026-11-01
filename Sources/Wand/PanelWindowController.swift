@@ -47,10 +47,14 @@ final class PanelWindowController: NSWindowController, NSWindowDelegate, NSToolb
         super.init(window: window)
         window.delegate = self
         build()
-        window.center()
         NotificationCenter.default.addObserver(self, selector: #selector(statusChanged), name: AppStatus.didChange, object: appStatus)
         statusChanged()
+        // F1: setting the split view controller as content shrinks the window to its fitting
+        // size; size it again once everything is in place, then center.
+        window.layoutIfNeeded()
+        window.setContentSize(size)
         applyColumns(force: true)
+        window.center()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
@@ -74,8 +78,9 @@ final class PanelWindowController: NSWindowController, NSWindowDelegate, NSToolb
             // macOS 11–13: an ordinary item with its own separator line (drawn by the inspector).
             inspectorItem = NSSplitViewItem(viewController: inspector)
         }
-        inspectorItem.minimumThickness = 280
-        inspectorItem.maximumThickness = 340
+        // P2: a fixed width per breakpoint (300 / 280, set in applyColumns); content wraps.
+        inspectorItem.minimumThickness = 300
+        inspectorItem.maximumThickness = 300
         inspectorItem.canCollapse = true
         // Collapsing either side column gives its space to the content, never resizes the window.
         inspectorItem.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
@@ -83,7 +88,6 @@ final class PanelWindowController: NSWindowController, NSWindowDelegate, NSToolb
         split.splitViewItems = [sidebarItem, contentItem, inspectorItem]
         split.splitView.autosaveName = "WandPanelSplit"
         window?.contentViewController = split
-        window?.setContentSize(window?.frame.size ?? PanelWindowMetrics.defaultSize)
 
         sidebar.onSelectPage = { [weak self] page in self?.show(page) }
         content.diagram.onSelect = { [weak self] key in self?.select(key) }
@@ -210,18 +214,21 @@ final class PanelWindowController: NSWindowController, NSWindowDelegate, NSToolb
             inspector.show(key: selectedKey, outline: outline)
         }
 
-        // Sidebar remotes.
+        // Sidebar remotes (row logic: PanelRemoteRow, WandCore).
         let multi = roster.connectedCount >= 2
+        let entries = roster.rows
+        let panelRows = PanelRemoteRow.rows(entries: entries, lastPress: appStatus.lastPress, now: now,
+                                            cursorDevice: appStatus.cursorDevice, shown: selector.shownDevice)
         var refreshAt: TimeInterval?
-        let rows = roster.rows.map { entry -> PanelSidebarViewController.RemoteRow in
-            let pressed = appStatus.lastPress[entry.id].map { now - $0 < 3 } ?? false
-            if pressed, let t = appStatus.lastPress[entry.id] { refreshAt = min(refreshAt ?? .infinity, t + 3) }
-            let status = [entry.model.modelNumber,
-                          pressed && entry.isConnected ? tr("remotes.justUsed") : RemoteRowStatus(entry, now: now).displayText]
+        for row in panelRows where row.justUsed {
+            if let t = appStatus.lastPress[row.id] { refreshAt = min(refreshAt ?? .infinity, t + PanelRemoteRow.justUsedSeconds) }
+        }
+        let rows = zip(entries, panelRows).map { entry, row -> PanelSidebarViewController.RemoteRow in
+            let status = [entry.model.modelNumber, row.justUsed ? tr("remotes.justUsed") : RemoteRowStatus(entry, now: now).displayText]
                 .compactMap { $0 }.joined(separator: " · ")
             return .init(name: appStatus.displayName(of: entry), model: entry.model, status: status, isConnected: entry.isConnected,
-                         battery: entry.isConnected ? entry.battery : nil, justUsed: pressed && entry.isConnected,
-                         drivesCursor: multi && appStatus.cursorDevice == entry.id, isShown: selector.shownDevice == entry.id)
+                         battery: entry.isConnected ? entry.battery : nil, justUsed: row.justUsed,
+                         drivesCursor: row.drivesCursor, isShown: row.isShown)
         }
         sidebar.setRemotes(rows, summary: summary(connected: roster.connectedCount, total: roster.totalCount))
         justUsedTimer?.invalidate()
@@ -281,6 +288,8 @@ final class PanelWindowController: NSWindowController, NSWindowDelegate, NSToolb
         lastColumns = columns
         if force || sidebarChanged { sidebarItem.isCollapsed = !columns.sidebarVisible }
         let splitView = split.splitView
+        inspectorItem.minimumThickness = columns.inspectorWidth
+        inspectorItem.maximumThickness = columns.inspectorWidth
         if !sidebarItem.isCollapsed { splitView.setPosition(columns.sidebarWidth, ofDividerAt: 0) }
         if !inspectorItem.isCollapsed { splitView.setPosition(splitView.bounds.width - columns.inspectorWidth, ofDividerAt: 1) }
     }

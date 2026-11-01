@@ -232,6 +232,8 @@ public struct OnboardingChecklist: Equatable {
         /// `waitingForRemote`: no remote connected yet (design QA O10); `checking`: connected,
         /// buttons / touch not seen yet.
         case granted, notGranted, tapNotRunning, waitingForRemote, checking, ready
+        /// Two or more remotes (3b): "Ready · 1 / 2 checked" or "Checking · 0 / 3 checked".
+        case remotes(ready: Bool, checked: Int, total: Int)
     }
 
     public enum Button: Equatable {
@@ -254,6 +256,22 @@ public struct OnboardingChecklist: Equatable {
         /// No remote yet: battery is checked after connecting (design QA O3).
         case batteryPending
         case battery(RemoteBattery)
+        /// Several remotes (3b): the expanded one's prompts.
+        case pressThisRemote
+        case swipeThisRemote
+        /// Swiping this remote hands it the pointer (11.2 item 13).
+        case swipeTakesCursor
+    }
+
+    /// One sub-step line: state dot, key, value.
+    public struct StepLine: Equatable {
+        public let state: OnboardingState
+        public let step: Step
+
+        public init(_ state: OnboardingState, _ step: Step) {
+            self.state = state
+            self.step = step
+        }
     }
 
     public struct Row: Equatable {
@@ -280,8 +298,11 @@ public struct OnboardingChecklist: Equatable {
     public let inputMonitoring: Row
     public let remote: Row
     public let footer: Footer
+    /// Two or more remotes connected: the device list replacing the remote row's steps (3b).
+    public let remotes: OnboardingMultiSummary?
 
-    public init(status: PermissionStatus?, tapAttempts: Int, remote progress: OnboardingRemoteProgress) {
+    public init(status: PermissionStatus?, tapAttempts: Int, remote progress: OnboardingRemoteProgress,
+                remotes multi: OnboardingMultiSummary? = nil) {
         let ax = status?.accessibility ?? false
         let im = status?.inputMonitoring ?? .unknown
         let tap = status?.eventTapRunning ?? false
@@ -321,9 +342,23 @@ public struct OnboardingChecklist: Equatable {
         // "Pairing Guide…" stays in every state, in the same place (design QA O5).
         let ready = progress.model != nil && progress.firstButton != nil && progress.touchSeen
         let status: Status = ready ? .ready : progress.model == nil ? .waitingForRemote : .checking
-        remote = Row(state: ready ? .ok : .wait, status: status, button: .pairingGuide, steps: steps)
+        if let multi = multi, multi.total >= 2 {
+            remotes = multi
+            remote = Row(state: multi.isReady ? .ok : .wait,
+                         status: .remotes(ready: multi.isReady, checked: multi.readyCount, total: multi.total),
+                         button: .pairingGuide, steps: [])
+        } else {
+            remotes = nil
+            remote = Row(state: ready ? .ok : .wait, status: status, button: .pairingGuide, steps: steps)
+        }
 
-        footer = !(ax && im == .granted) ? .requiredMissing : (tap ? .allDone : .requiredDoneTapPending)
+        let permissionsFooter: Footer = !(ax && im == .granted) ? .requiredMissing : (tap ? .allDone : .requiredDoneTapPending)
+        // With several remotes "All set" also waits for the Siri Remote row (D, "已就绪判定").
+        if permissionsFooter == .allDone, let multi = remotes, !multi.isReady {
+            footer = .requiredDoneTapPending
+        } else {
+            footer = permissionsFooter
+        }
     }
 }
 

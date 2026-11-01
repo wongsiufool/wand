@@ -142,36 +142,63 @@ public struct DiagramLayout: Equatable {
     /// The context row (remote picker, or the permission banner that replaces it — v23).
     public static let contextRowFrameY: CGFloat = 58
 
+    /// Each extra legend line reserves this much more at the bottom (v2.3 P5).
+    public static let legendLineHeight: CGFloat = 18
+
     public let geometry: RemoteGeometry
     public let contentSize: CGSize
-    /// s = clamp(min((W − 2×200 − 2×48) ÷ remote width, (H − 52 − 44 − 48) ÷ remote height), 0.72, 1).
-    /// The permission banner takes the context row's place, so it does not enter the formula.
+    /// Lines the legend takes (it wraps to two when the hint and the items do not fit one).
+    public let legendLines: Int
+    /// s = clamp(min((W − 2×200 − 2×48) ÷ remote width, (H − 52 − 44 − 48 − 18 × extra legend
+    /// lines) ÷ remote height), 0.72, 1). The permission banner takes the context row's place,
+    /// so it does not enter the formula.
     public let scale: CGFloat
-    /// Even at the minimum scale the diagram does not fit: show "switch to the list" (§3).
-    public let isTooSmall: Bool
     /// The remote's frame in the content view.
     public let remoteFrame: CGRect
 
-    public init(geometry: RemoteGeometry, contentSize: CGSize) {
+    public init(geometry: RemoteGeometry, contentSize: CGSize, legendLines: Int = 1) {
         self.geometry = geometry
         self.contentSize = contentSize
-        let raw = Self.rawScale(geometry: geometry, contentSize: contentSize)
+        self.legendLines = max(1, legendLines)
+        let raw = Self.rawScale(geometry: geometry, contentSize: contentSize, legendLines: self.legendLines)
         scale = min(max(raw, Self.minScale), 1)
-        isTooSmall = raw < Self.minScale
         let width = geometry.size.width * scale
         let height = geometry.size.height * scale
         // Top-anchored at 116 like the design; pulled up (never above the context row) when
         // the remote would run into the legend.
         let lowest = Self.toolbarHeight + Self.contextRowHeight
-        let available = contentSize.height - lowest - Self.legendHeight
+        let available = contentSize.height - lowest - Self.bottomReserve(legendLines: self.legendLines)
         let top = max(lowest, min(Self.preferredTop, lowest + available - height))
         remoteFrame = CGRect(x: (contentSize.width / 2 - width / 2).rounded(), y: top, width: width, height: height)
     }
 
-    public static func rawScale(geometry: RemoteGeometry, contentSize: CGSize) -> CGFloat {
+    static func bottomReserve(legendLines: Int) -> CGFloat {
+        legendHeight + CGFloat(max(1, legendLines) - 1) * legendLineHeight
+    }
+
+    public static func rawScale(geometry: RemoteGeometry, contentSize: CGSize, legendLines: Int = 1) -> CGFloat {
         let byWidth = (contentSize.width - 2 * labelColumnWidth - 2 * sideMargin) / geometry.size.width
-        let byHeight = (contentSize.height - toolbarHeight - contextRowHeight - legendHeight) / geometry.size.height
+        let byHeight = (contentSize.height - toolbarHeight - contextRowHeight - bottomReserve(legendLines: legendLines))
+            / geometry.size.height
         return min(byWidth, byHeight)
+    }
+
+    /// v2.3 P4: whether the laid-out diagram does not fit — the remote, a label or a chip is
+    /// clipped by the diagram area, or two labels overlap. Only this shows "switch to the
+    /// list"; s reaching 0.72 alone does not.
+    public var overflows: Bool {
+        let area = CGRect(x: 0, y: Self.toolbarHeight + Self.contextRowHeight, width: contentSize.width,
+                          height: contentSize.height - Self.toolbarHeight - Self.contextRowHeight
+                              - Self.bottomReserve(legendLines: legendLines) + 8)
+        var blocks = geometry.callouts.map(labelFrame) + [ringLabelFrame]
+        if blocks.contains(where: { !area.contains($0) }) || !area.contains(remoteFrame) { return true }
+        blocks.append(remoteFrame)
+        for (i, a) in blocks.enumerated() {
+            for b in blocks[(i + 1)...] where a.insetBy(dx: 0.5, dy: 0.5).intersects(b.insetBy(dx: 0.5, dy: 0.5)) {
+                return true
+            }
+        }
+        return false
     }
 
     /// A remote-coordinate point in the content view.
@@ -227,9 +254,10 @@ public struct DiagramLayout: Equatable {
     public var leftLabelEdge: CGFloat { remoteFrame.minX - 24 }
     public var rightLabelStart: CGFloat { (remoteFrame.minX + (geometry.size.width + 4) * scale).rounded() + 22 }
 
-    /// The legend row at the bottom of the content area.
+    /// The legend at the bottom of the content area (one or two lines).
     public var legendFrame: CGRect {
-        CGRect(x: 20, y: contentSize.height - 34, width: max(0, contentSize.width - 40), height: 18)
+        let height = 18 + CGFloat(legendLines - 1) * Self.legendLineHeight
+        return CGRect(x: 20, y: contentSize.height - 16 - height, width: max(0, contentSize.width - 40), height: height)
     }
 
     /// Where a key can be clicked: its shape (at least 44 × 44, design §2), its label, and for
@@ -341,5 +369,36 @@ public enum PanelWindowMetrics {
         if width >= 1100 { return Columns(sidebarVisible: true, sidebarWidth: 216, inspectorWidth: 300) }
         if width >= 980 { return Columns(sidebarVisible: true, sidebarWidth: 200, inspectorWidth: 280) }
         return Columns(sidebarVisible: false, sidebarWidth: 200, inspectorWidth: 280)
+    }
+}
+
+/// Where the action picker pops up (design v2.3 F4), in window-content coordinates, y down.
+/// Below the action button when 360 pt fit there, else above it, else to its left; never
+/// over the toolbar or past the window's bottom edge.
+public enum PickerPlacement {
+    public enum Direction: Equatable { case below, above, left }
+
+    public struct Result: Equatable {
+        public let direction: Direction
+        public let height: CGFloat
+
+        public init(direction: Direction, height: CGFloat) {
+            self.direction = direction
+            self.height = height
+        }
+    }
+
+    public static let maximumHeight: CGFloat = 540
+    public static let minimumHeight: CGFloat = 360
+    static let margin: CGFloat = 12
+
+    /// `button`: the action button's frame; `toolbarBottom`: the toolbar's lower edge;
+    /// `contentHeight`: the window content's height.
+    public static func place(button: CGRect, toolbarBottom: CGFloat, contentHeight: CGFloat) -> Result {
+        let below = contentHeight - button.maxY - margin
+        if below >= minimumHeight { return Result(direction: .below, height: min(maximumHeight, below)) }
+        let above = button.minY - toolbarBottom - margin
+        if above >= minimumHeight { return Result(direction: .above, height: min(maximumHeight, above)) }
+        return Result(direction: .left, height: max(0, min(maximumHeight, contentHeight - toolbarBottom - margin)))
     }
 }

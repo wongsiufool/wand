@@ -197,13 +197,13 @@ final class SidebarRow: NSButton {
 /// A remote in the sidebar (height 44): tile, name, model · status, battery; a pointer icon on
 /// the remote that drives the cursor (≥ 2 connected), an eye on the one the diagram shows.
 private final class SidebarRemoteRow: NSView {
+    private let isShown: Bool
+
     init(_ remote: PanelSidebarViewController.RemoteRow) {
+        isShown = remote.isShown
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         heightAnchor.constraint(equalToConstant: 44).isActive = true
-        wantsLayer = true
-        layer?.cornerRadius = 6
-        if remote.isShown { layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.07).cgColor }
 
         let tile = RemoteTileView(model: remote.model, dimmed: !remote.isConnected)
         let name = NSTextField(labelWithString: remote.name)
@@ -213,7 +213,7 @@ private final class SidebarRemoteRow: NSView {
         let dot = StatusDotView(filled: remote.isConnected)
         let status = NSTextField(labelWithString: remote.status)
         status.font = .systemFont(ofSize: 11, weight: remote.justUsed ? .semibold : .regular)
-        status.textColor = remote.justUsed ? WandColors.accentText : .secondaryLabelColor
+        status.textColor = remote.justUsed ? WandColors.accentText : WandColors.secondaryText
         status.lineBreakMode = .byTruncatingTail
         var trailing: [NSView] = []
         if remote.drivesCursor {
@@ -224,7 +224,7 @@ private final class SidebarRemoteRow: NSView {
         }
         if remote.isShown {
             let eye = NSImageView(image: NSImage(systemSymbolName: "eye", accessibilityDescription: tr("remotes.shown.a11y")) ?? NSImage())
-            eye.contentTintColor = .secondaryLabelColor
+            eye.contentTintColor = WandColors.accentText
             trailing.append(eye)
         }
         let trailingStack = NSStackView(views: trailing)
@@ -261,4 +261,12 @@ private final class SidebarRemoteRow: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// P7: the shown remote's rowSoft background, drawn (not a layer color resolved once) so it
+    /// follows light and dark.
+    override func draw(_ dirtyRect: NSRect) {
+        guard isShown else { return }
+        NSColor.labelColor.withAlphaComponent(0.07).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+    }
 }

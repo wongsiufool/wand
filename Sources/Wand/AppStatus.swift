@@ -89,8 +89,27 @@ final class AppStatus {
 
     /// A valid touch from the remote that owns this trackpad (nil: none known; ignored).
     func touchActivity(device: DeviceID?) {
-        guard let device = device, checks.touch(device: device) else { return }
-        changed()
+        guard let device = device else { return }
+        // Touches arrive every frame: note the activity at most once a second.
+        let first = checks.touch(device: device)
+        if first || now - (lastTouch[device] ?? -.infinity) >= 1 {
+            lastTouch[device] = now
+            changed()
+        }
+    }
+
+    /// When each remote's touch surface was last used (throttled to 1 s).
+    private(set) var lastTouch: [DeviceID: TimeInterval] = [:]
+
+    /// The connected remotes for the onboarding window's device list (3b), with their last
+    /// press, touch or connection as "activity".
+    var onboardingRemotes: [OnboardingRemote] {
+        // In the order first seen (connection order): the window keeps rows where they appeared.
+        let rank = Dictionary(seenOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        return roster.rows.filter(\.isConnected).sorted { (rank[$0.id] ?? .max) < (rank[$1.id] ?? .max) }.map { entry in
+            OnboardingRemote(id: entry.id, model: entry.model, battery: entry.battery,
+                             activity: max(entry.lastUsed, lastPress[entry.id] ?? 0, lastTouch[entry.id] ?? 0))
+        }
     }
 
     /// The remote check of the onboarding window: the most recently used connected remote, with
@@ -174,6 +193,11 @@ enum WandColors {
     static let okText = dynamic(light: 0x1A7F37, dark: 0x4CD964)
     static let warnText = dynamic(light: 0x8A4B00, dark: 0xFFCB70)
     static let accentText = dynamic(light: 0x0060CC, dark: 0x5EAEFF)
+    /// Small secondary text (11–12 pt) that must reach 4.5:1: the panel's legend, empty chips,
+    /// device-row subtitles, "Default: …" (design QA P6; the onboarding window's sec token).
+    static let secondaryText = dynamic(light: 0x626267, dark: 0xA6A6AD)
+    /// The popover background of the action picker (F4): opaque, not a material.
+    static let pickerBackground = dynamic(light: 0xF7F7F9, dark: 0x2B2B2F)
     /// Grouped card: controlBackgroundColor in light mode, window color + 5 % white in dark.
     static let cardBackground = NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua

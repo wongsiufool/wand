@@ -29,6 +29,8 @@ final class PanelDiagramView: NSView {
     var onActivate: ((String) -> Void)?
 
     private(set) var layout = DiagramLayout(geometry: RemoteGeometry.of(.gen23), contentSize: .zero)
+    /// "The window is small — switch to the list" leads the legend.
+    private var showsHint = false
     private var elements: [String: DiagramKeyElement] = [:]
 
     override var isFlipped: Bool { true }
@@ -40,7 +42,17 @@ final class PanelDiagramView: NSView {
     }
 
     func relayout() {
-        layout = DiagramLayout(geometry: RemoteGeometry.of(outline), contentSize: bounds.size)
+        // P5: the legend wraps to a second line when the hint plus the items do not fit, which
+        // reserves 18 more and recomputes s; P4: the hint shows only when the result overflows.
+        let geometry = RemoteGeometry.of(outline)
+        var candidate = DiagramLayout(geometry: geometry, contentSize: bounds.size)
+        var hint = candidate.overflows
+        if legendLines(for: candidate, hint: hint).count > 1 {
+            candidate = DiagramLayout(geometry: geometry, contentSize: bounds.size, legendLines: 2)
+            hint = candidate.overflows
+        }
+        layout = candidate
+        showsHint = hint
         needsDisplay = true
         NSAccessibility.post(element: self, notification: .layoutChanged)
     }
@@ -213,7 +225,7 @@ final class PanelDiagramView: NSView {
         bracket.stroke()
         let title = tr(layout.geometry.outline == .gen1 ? "panel.ring.gen1" : "panel.ring")
         drawString(title, at: CGRect(x: block.minX, y: block.minY, width: block.width, height: 16), size: 11.5,
-                   weight: .medium, color: .secondaryLabelColor, alignRight: true)
+                   weight: .medium, color: WandColors.secondaryText, alignRight: true)
         let arrows = ["↑", "↓", "←", "→"]
         for (i, key) in RemoteGeometry.ringKeys.enumerated() {
             let row = layout.ringRowFrame(i)
@@ -224,7 +236,7 @@ final class PanelDiagramView: NSView {
             drawChip(label.single, prefix: nil, in: chip, style: label.isEmpty ? .empty : (isSel ? .selected : .normal))
             let name = "\(arrows[i]) \(keyName(key))"
             drawString(name, at: CGRect(x: row.minX, y: row.minY + 3, width: chip.minX - row.minX - 6, height: 16), size: 11.5,
-                       weight: isSel ? .semibold : .medium, color: isSel ? WandColors.accentText : .secondaryLabelColor, alignRight: true)
+                       weight: isSel ? .semibold : .medium, color: isSel ? WandColors.accentText : WandColors.secondaryText, alignRight: true)
         }
     }
 
@@ -244,7 +256,7 @@ final class PanelDiagramView: NSView {
 
     private func drawLabelBlock(name: String, label: Label, in frame: CGRect, alignRight: Bool, selected: Bool) {
         drawString(name, at: CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: 16), size: 11.5,
-                   weight: selected ? .semibold : .medium, color: selected ? WandColors.accentText : .secondaryLabelColor,
+                   weight: selected ? .semibold : .medium, color: selected ? WandColors.accentText : WandColors.secondaryText,
                    alignRight: alignRight)
         let style: ChipStyle = label.isEmpty ? .empty : (selected ? .selected : .normal)
         var chips: [(String, String?, ChipStyle)] = [(label.single, nil, style)]
@@ -283,29 +295,62 @@ final class PanelDiagramView: NSView {
         path.stroke()
         var x = rect.minX + 7
         if let prefix = prefix {
-            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor.secondaryLabelColor]
+            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: WandColors.secondaryText]
             let w = (prefix as NSString).size(withAttributes: attrs).width
             (prefix as NSString).draw(at: CGPoint(x: x, y: rect.minY + 5), withAttributes: attrs)
             x += w + 4
         }
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
-        let color: NSColor = style == .empty ? .secondaryLabelColor : .labelColor
+        let color: NSColor = style == .empty ? WandColors.secondaryText : .labelColor
         (text as NSString).draw(in: CGRect(x: x, y: rect.minY + 3, width: rect.maxX - x - 6, height: 17),
                                 withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: color,
                                                  .paragraphStyle: paragraph])
     }
 
+    private static let legendFont = NSFont.systemFont(ofSize: 11)
+    private static let hintFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
+
+    private func legendItems() -> [String] {
+        var parts = [tr("panel.legend.center")]
+        if outline == .gen1 { parts.append(tr("panel.legend.gen1")) }
+        parts.append(tr("panel.legend.keys"))
+        return parts
+    }
+
+    /// The legend split into lines (at most two) that fit `layout`'s width, hint first.
+    private func legendLines(for layout: DiagramLayout, hint: Bool) -> [[(String, Bool)]] {
+        var items: [(String, Bool)] = legendItems().map { ($0, false) }
+        if hint { items.insert((tr("panel.legend.tooSmall"), true), at: 0) }
+        let width = layout.legendFrame.width
+        var lines: [[(String, Bool)]] = [[]]
+        var used: CGFloat = 0
+        for item in items {
+            let w = (item.0 as NSString).size(withAttributes: [.font: item.1 ? Self.hintFont : Self.legendFont]).width
+                + (lines[lines.count - 1].isEmpty ? 0 : 24)
+            if used + w > width, !lines[lines.count - 1].isEmpty, lines.count < 2 {
+                lines.append([])
+                used = 0
+            }
+            lines[lines.count - 1].append(item)
+            used += (item.0 as NSString).size(withAttributes: [.font: item.1 ? Self.hintFont : Self.legendFont]).width
+                + (lines[lines.count - 1].count > 1 ? 24 : 0)
+        }
+        return lines
+    }
+
     private func drawLegend() {
         let frame = layout.legendFrame
-        if layout.isTooSmall {
-            drawString(tr("panel.legend.tooSmall"), at: frame, size: 11.5, weight: .medium, color: WandColors.accentText, alignRight: false)
-            return
+        for (index, line) in legendLines(for: layout, hint: showsHint).prefix(layout.legendLines).enumerated() {
+            var x = frame.minX
+            let y = frame.minY + CGFloat(index) * DiagramLayout.legendLineHeight
+            for (text, isHint) in line {
+                let attrs: [NSAttributedString.Key: Any] = [.font: isHint ? Self.hintFont : Self.legendFont,
+                                                            .foregroundColor: isHint ? WandColors.accentText : WandColors.secondaryText]
+                (text as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: attrs)
+                x += (text as NSString).size(withAttributes: attrs).width + 24
+            }
         }
-        var parts = [tr("panel.legend.center")]
-        if layout.geometry.outline == .gen1 { parts.append(tr("panel.legend.gen1")) }
-        parts.append(tr("panel.legend.keys"))
-        drawString(parts.joined(separator: "    "), at: frame, size: 11, weight: .regular, color: .secondaryLabelColor, alignRight: false)
     }
 
     private func drawString(_ text: String, at rect: CGRect, size: CGFloat, weight: NSFont.Weight, color: NSColor, alignRight: Bool) {

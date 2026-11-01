@@ -21,6 +21,8 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     private let content = OnboardingContentView()
     private var shownChecklist: OnboardingChecklist?
     private var mode: OnboardingMode = .welcome
+    /// Several remotes (3b): which one is expanded, in connection order.
+    private var multi = OnboardingMultiState()
 
     /// "Try Again" on the event tap.
     var onRetryEventTap: (() -> Void)?
@@ -42,6 +44,11 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         content.onButton = { [weak self] button in self?.handle(button) }
         content.onLater = { [weak self] in self?.close() }
         content.onStart = { [weak self] in self?.close() }
+        content.onChooseRemote = { [weak self] id in
+            self?.multi.choose(id)
+            self?.shownChecklist = nil
+            self?.refresh()
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: AppStatus.didChange, object: status)
         refresh()
     }
@@ -73,11 +80,19 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func refresh() {
+        let remotes = status.onboardingRemotes
+        multi.update(remotes)
+        let summary = OnboardingMultiSummary(state: multi, remotes: remotes, checks: status.checks.checks(for:),
+                                             cursorDevice: status.cursorDevice)
         let checklist = OnboardingChecklist(status: status.permission, tapAttempts: status.tapAttempts,
-                                            remote: status.onboardingProgress)
+                                            remote: status.onboardingProgress, remotes: summary)
         guard checklist != shownChecklist else { return }
         shownChecklist = checklist
         content.render(checklist, buttons: OnboardingFooterButtons(mode: mode, footer: checklist.footer))
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        multi.windowClosed()
     }
 
     private func handle(_ button: OnboardingChecklist.Button) {
@@ -97,8 +112,13 @@ final class OnboardingContentView: NSView {
     var onButton: ((OnboardingChecklist.Button) -> Void)?
     var onLater: (() -> Void)?
     var onStart: (() -> Void)?
+    /// A remote's row in the device list was clicked (3b).
+    var onChooseRemote: ((DeviceID) -> Void)?
 
     private let group = GroupBoxView()
+    /// The checklist scrolls inside itself when it is taller than the window allows (3b: three
+    /// remotes plus an expanded permission row); title and footer stay put.
+    private let groupScroll = NSScrollView()
     private let rowsStack = NSStackView()
     private let footerText = NSTextField(labelWithString: "")
     private let title = NSTextField(labelWithString: "")
@@ -123,6 +143,15 @@ final class OnboardingContentView: NSView {
         rowsStack.spacing = 0
         rowsStack.translatesAutoresizingMaskIntoConstraints = false
         group.addSubview(rowsStack)
+        let document = OnboardingFlippedView()
+        group.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(group)
+        document.translatesAutoresizingMaskIntoConstraints = false
+        groupScroll.documentView = document
+        groupScroll.drawsBackground = false
+        groupScroll.hasVerticalScroller = true
+        groupScroll.autohidesScrollers = true
+        groupScroll.verticalScrollElasticity = .none
 
         noteIcon.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)
         noteIcon.contentTintColor = .secondaryLabelColor
@@ -148,7 +177,7 @@ final class OnboardingContentView: NSView {
             button.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
 
-        for view in [title, subtitle, group, noteIcon, note!, footerLine, later!, start!, footerText] as [NSView] {
+        for view in [title, subtitle, groupScroll, noteIcon, note!, footerLine, later!, start!, footerText] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -159,19 +188,33 @@ final class OnboardingContentView: NSView {
             subtitle.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 40),
             subtitle.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -40),
 
-            group.topAnchor.constraint(equalTo: subtitle.bottomAnchor, constant: 16),
-            group.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 40),
-            group.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -40),
+            groupScroll.topAnchor.constraint(equalTo: subtitle.bottomAnchor, constant: 16),
+            groupScroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 40),
+            groupScroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -40),
+            // As tall as the checklist, but leaves room for the note above the footer.
+            groupScroll.bottomAnchor.constraint(lessThanOrEqualTo: footerLine.topAnchor, constant: -48),
+            {
+                let fit = groupScroll.heightAnchor.constraint(equalTo: group.heightAnchor)
+                fit.priority = .defaultHigh
+                return fit
+            }(),
+            document.leadingAnchor.constraint(equalTo: groupScroll.contentView.leadingAnchor),
+            document.trailingAnchor.constraint(equalTo: groupScroll.contentView.trailingAnchor),
+            document.topAnchor.constraint(equalTo: groupScroll.contentView.topAnchor),
+            group.leadingAnchor.constraint(equalTo: document.leadingAnchor),
+            group.trailingAnchor.constraint(equalTo: document.trailingAnchor),
+            group.topAnchor.constraint(equalTo: document.topAnchor),
+            group.bottomAnchor.constraint(equalTo: document.bottomAnchor),
             rowsStack.topAnchor.constraint(equalTo: group.topAnchor),
             rowsStack.bottomAnchor.constraint(equalTo: group.bottomAnchor),
             rowsStack.leadingAnchor.constraint(equalTo: group.leadingAnchor),
             rowsStack.trailingAnchor.constraint(equalTo: group.trailingAnchor),
 
-            noteIcon.topAnchor.constraint(equalTo: group.bottomAnchor, constant: 18),
+            noteIcon.topAnchor.constraint(equalTo: groupScroll.bottomAnchor, constant: 18),
             noteIcon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 40),
             noteIcon.widthAnchor.constraint(equalToConstant: 14),
             noteIcon.heightAnchor.constraint(equalToConstant: 14),
-            note.topAnchor.constraint(equalTo: group.bottomAnchor, constant: 16),
+            note.topAnchor.constraint(equalTo: groupScroll.bottomAnchor, constant: 16),
             note.leadingAnchor.constraint(equalTo: noteIcon.trailingAnchor, constant: 8),
             note.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -40),
 
@@ -210,11 +253,16 @@ final class OnboardingContentView: NSView {
             (tr("onboarding.im.title"),
              tr(checklist.inputMonitoring.status == .tapNotRunning ? "onboarding.im.tapDetail" : "onboarding.im.detail"),
              checklist.inputMonitoring),
-            (tr("onboarding.remote.title"), tr("onboarding.remote.detail"), checklist.remote),
+            (tr("onboarding.remote.title"),
+             checklist.remotes.map { String(format: tr("onboarding.multi.hint"), $0.total) } ?? tr("onboarding.remote.detail"),
+             checklist.remote),
         ]
         for (index, (title, detail, row)) in rows.enumerated() {
-            let view = OnboardingRowView(title: title, detail: detail, row: row, showsSeparator: index < rows.count - 1)
+            let devices = index == rows.count - 1 ? checklist.remotes : nil
+            let view = OnboardingRowView(title: title, detail: detail, row: row, showsSeparator: index < rows.count - 1,
+                                         devices: devices)
             view.onButton = { [weak self] in self?.onButton?($0) }
+            view.onChooseRemote = { [weak self] in self?.onChooseRemote?($0) }
             rowsStack.addArrangedSubview(view)
             view.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
         }
@@ -237,12 +285,14 @@ final class OnboardingContentView: NSView {
 /// One checklist row: state icon, title · status, explanation, optional button, sub-steps.
 final class OnboardingRowView: NSView {
     var onButton: ((OnboardingChecklist.Button) -> Void)?
+    var onChooseRemote: ((DeviceID) -> Void)?
     private let button: OnboardingChecklist.Button?
     private let showsSeparator: Bool
 
     override var isFlipped: Bool { true }
 
-    init(title: String, detail: String, row: OnboardingChecklist.Row, showsSeparator: Bool) {
+    init(title: String, detail: String, row: OnboardingChecklist.Row, showsSeparator: Bool,
+         devices: OnboardingMultiSummary? = nil) {
         button = row.button
         self.showsSeparator = showsSeparator
         super.init(frame: .zero)
@@ -321,6 +371,17 @@ final class OnboardingRowView: NSView {
             ]
             bottom = value.bottomAnchor
         }
+        if let devices = devices {
+            let list = OnboardingDeviceListView(devices) { [weak self] in self?.onChooseRemote?($0) }
+            list.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(list)
+            constraints += [
+                list.leadingAnchor.constraint(equalTo: heading.leadingAnchor),
+                list.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+                list.topAnchor.constraint(equalTo: bottom, constant: 8),
+            ]
+            bottom = list.bottomAnchor
+        }
         constraints.append(bottomAnchor.constraint(equalTo: bottom, constant: 12))
         NSLayoutConstraint.activate(constraints)
     }
@@ -349,6 +410,9 @@ final class OnboardingRowView: NSView {
         case .waitingForRemote: statusText = tr("onboarding.waiting")
         case .checking: statusText = tr("onboarding.status.checking")
         case .ready: statusText = tr("onboarding.status.ready")
+        case let .remotes(ready, checked, total):
+            statusText = tr(ready ? "onboarding.remote.ready" : "onboarding.status.checking") + " · "
+                + String(format: tr("onboarding.multi.progress"), checked, total)
         }
         let color: NSColor = state == .ok ? WandColors.okText : state == .warn ? WandColors.warnText : WandColors.accentText
         text.append(NSAttributedString(string: "  · " + statusText, attributes: [
@@ -373,6 +437,8 @@ final class OnboardingRowView: NSView {
         case .keyReceived, .pressAnyKey, .keysPending: return tr("onboarding.step.keys")
         case .touchReceived, .swipePrompt, .touchPending: return tr("onboarding.step.touch")
         case .battery, .batteryPending: return tr("onboarding.step.battery")
+        case .pressThisRemote: return tr("onboarding.step.keys")
+        case .swipeThisRemote, .swipeTakesCursor: return tr("onboarding.step.touch")
         }
     }
 
@@ -391,8 +457,208 @@ final class OnboardingRowView: NSView {
         case .swipePrompt: return tr("onboarding.touchPrompt")
         case .battery(let battery):
             return battery == .unavailable ? tr("onboarding.value.batteryUnavailable") : battery.displayText
+        case .pressThisRemote: return tr("onboarding.step.pressThisRemote")
+        case .swipeThisRemote: return tr("onboarding.step.swipeThisRemote")
+        case .swipeTakesCursor: return tr("onboarding.step.swipeTakesCursor")
         }
     }
+
+    static func stepTexts(_ line: OnboardingChecklist.StepLine) -> (key: String, value: String) {
+        (stepKey(line.step), stepValue(line.step))
+    }
+}
+
+private final class OnboardingFlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+/// Several remotes (3b, ⑫ OnboardingMulti): a bordered list, one 32 pt row per remote in
+/// connection order — chevron, state dot, name, model, pointer icon, summary, battery — and the
+/// expanded one's three steps under its row. Rows are buttons (Space expands; VoiceOver reads
+/// "Siri Remote, 1st gen A1513, still to check: touch surface, collapsed").
+final class OnboardingDeviceListView: NSView {
+    private let stack = NSStackView()
+
+    init(_ summary: OnboardingMultiSummary, onChoose: @escaping (DeviceID) -> Void) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 8
+        layer?.borderWidth = 1
+        layer?.borderColor = NSColor.separatorColor.cgColor
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 0
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.list)
+        setAccessibilityLabel(tr("onboarding.multi.a11y.list"))
+        for (index, row) in summary.rows.enumerated() {
+            let view = OnboardingDeviceRow(row, isLast: index == summary.rows.count - 1, onChoose: onChoose)
+            stack.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        layer?.borderColor = NSColor.separatorColor.cgColor
+    }
+}
+
+private final class OnboardingDeviceRow: NSView {
+    private let isLast: Bool
+    private let expanded: Bool
+
+    override var isFlipped: Bool { true }
+
+    init(_ row: OnboardingMultiSummary.Row, isLast: Bool, onChoose: @escaping (DeviceID) -> Void) {
+        self.isLast = isLast
+        expanded = row.isExpanded
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+
+        let name = tr("remote.family") + (row.ordinal.map { " (\($0))" } ?? "")
+        let model = [tr("remote.gen.\(row.model.rawValue)"), row.model.modelNumber].compactMap { $0 }.joined(separator: " · ")
+        let summaryText: String
+        if row.isReady {
+            summaryText = tr("onboarding.remote.ready")
+        } else {
+            let parts = row.missing.map { tr($0 == .keys ? "onboarding.remote.missing.keys" : "onboarding.remote.missing.touch") }
+            summaryText = String(format: tr("onboarding.remote.missing"), parts.joined(separator: tr("onboarding.remote.missing.separator")))
+        }
+        let header = DeviceRowButton(onPress: { onChoose(row.id) })
+        let chevron = NSImageView(image: NSImage(systemSymbolName: row.isExpanded ? "chevron.down" : "chevron.right",
+                                                 accessibilityDescription: nil) ?? NSImage())
+        chevron.contentTintColor = .secondaryLabelColor
+        chevron.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+        let dot = StepDotView(state: row.isReady ? .ok : .wait)
+        let nameLabel = NSTextField(labelWithString: name)
+        nameLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        let modelLabel = NSTextField(labelWithString: model)
+        modelLabel.font = .systemFont(ofSize: 12)
+        modelLabel.textColor = .secondaryLabelColor
+        modelLabel.lineBreakMode = .byTruncatingTail
+        modelLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let summary = NSTextField(labelWithString: summaryText)
+        summary.font = .systemFont(ofSize: 12, weight: .medium)
+        summary.textColor = row.isReady ? WandColors.okText : WandColors.accentText
+        summary.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let battery = NSTextField(labelWithString: { if case .percent(let p) = row.battery { return "\(p)%" } else { return "" } }())
+        battery.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        battery.textColor = .secondaryLabelColor
+        battery.alignment = .right
+        var views: [NSView] = [chevron, dot, nameLabel, modelLabel]
+        if row.drivesCursor {
+            let cursor = NSImageView(image: NSImage(systemSymbolName: "cursorarrow", accessibilityDescription: nil) ?? NSImage())
+            cursor.contentTintColor = .secondaryLabelColor
+            cursor.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .regular)
+            cursor.toolTip = tr("remotes.cursor.tooltip")
+            views.append(cursor)
+        }
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        views += [spacer, summary, battery]
+        let line = NSStackView(views: views)
+        line.orientation = .horizontal
+        line.alignment = .centerY
+        line.spacing = 8
+        line.distribution = .fill
+        line.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(line)
+        header.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(header)
+        var constraints = [
+            header.leadingAnchor.constraint(equalTo: leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: trailingAnchor),
+            header.topAnchor.constraint(equalTo: topAnchor),
+            header.heightAnchor.constraint(equalToConstant: 32),
+            line.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 10),
+            line.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -10),
+            line.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            chevron.widthAnchor.constraint(equalToConstant: 10),
+            dot.widthAnchor.constraint(equalToConstant: 14),
+            dot.heightAnchor.constraint(equalToConstant: 14),
+            battery.widthAnchor.constraint(equalToConstant: 34),
+        ]
+        var a11y = [name, model, summaryText]
+        if case .percent(let p) = row.battery { a11y.append(String(format: tr("battery.percent"), p)) }
+        if row.drivesCursor { a11y.append(tr("remotes.cursor.a11y")) }
+        a11y.append(tr(row.isExpanded ? "onboarding.multi.a11y.expanded" : "onboarding.multi.a11y.collapsed"))
+        header.setAccessibilityLabel(a11y.joined(separator: ", "))
+        header.setAccessibilityRole(.button)
+
+        var bottom = header.bottomAnchor
+        for step in row.steps {
+            let texts = OnboardingRowView.stepTexts(step)
+            let stepDot = StepDotView(state: step.state)
+            let key = NSTextField(labelWithString: texts.key)
+            key.font = .systemFont(ofSize: 12, weight: .medium)
+            let value = NSTextField(wrappingLabelWithString: texts.value)
+            value.preferredMaxLayoutWidth = 320
+            value.font = .systemFont(ofSize: 12)
+            value.textColor = step.state == .warn ? WandColors.warnText : step.state == .wait ? WandColors.accentText : .secondaryLabelColor
+            for v in [stepDot, key, value] as [NSView] {
+                v.translatesAutoresizingMaskIntoConstraints = false
+                addSubview(v)
+            }
+            constraints += [
+                stepDot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 50),
+                stepDot.topAnchor.constraint(equalTo: bottom, constant: 3),
+                stepDot.widthAnchor.constraint(equalToConstant: 14),
+                stepDot.heightAnchor.constraint(equalToConstant: 14),
+                key.leadingAnchor.constraint(equalTo: stepDot.trailingAnchor, constant: 8),
+                key.firstBaselineAnchor.constraint(equalTo: value.firstBaselineAnchor),
+                key.widthAnchor.constraint(equalToConstant: 76),
+                value.leadingAnchor.constraint(equalTo: key.trailingAnchor, constant: 8),
+                value.topAnchor.constraint(equalTo: bottom, constant: 2),
+                value.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            ]
+            bottom = value.bottomAnchor
+        }
+        constraints.append(bottomAnchor.constraint(equalTo: bottom, constant: row.steps.isEmpty ? 0 : 10))
+        NSLayoutConstraint.activate(constraints)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if expanded {
+            NSColor.labelColor.withAlphaComponent(0.03).setFill()
+            bounds.fill()
+        }
+        if !isLast {
+            NSColor.separatorColor.setFill()
+            NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1).fill()
+        }
+    }
+}
+
+/// The clickable 32 pt header of a device row (Space / click expands it).
+private final class DeviceRowButton: NSButton {
+    private let onPress: () -> Void
+
+    init(onPress: @escaping () -> Void) {
+        self.onPress = onPress
+        super.init(frame: .zero)
+        title = ""
+        isBordered = false
+        setButtonType(.momentaryChange)
+        target = self
+        action = #selector(pressed)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    @objc private func pressed() { onPress() }
 }
 
 enum OnboardingStateIcon {
