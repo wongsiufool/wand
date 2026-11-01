@@ -6,6 +6,7 @@
 //
 
 import AppKit
+import UniformTypeIdentifiers
 import WandCore
 
 enum AppIcons {
@@ -17,10 +18,9 @@ enum AppIcons {
         let image: NSImage
         if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
             image = NSWorkspace.shared.icon(forFile: url.path)
-        } else if #available(macOS 11.0, *), let generic = NSImage(systemSymbolName: "app", accessibilityDescription: nil) {
-            image = generic
         } else {
-            return nil
+            // QA E3: the system's generic application icon for an app that is not installed.
+            image = NSWorkspace.shared.icon(for: .applicationBundle)
         }
         let sized = image.copy() as? NSImage ?? image
         sized.size = NSSize(width: size, height: size)

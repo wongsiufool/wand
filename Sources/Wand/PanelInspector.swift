@@ -216,9 +216,6 @@ final class PanelInspectorViewController: NSViewController {
         // FEAT-02, in an app profile: say whether this trigger is overridden or inherited.
         let profileName = manager.editingProfile.flatMap { manager.configuration.app($0)?.name }
         let overridden = manager.isOverridden(target)
-        if let name = profileName, overridden {
-            inner.addArrangedSubview(overrideCard(trigger, profile: name, global: manager.globalItem(for: target), target: target, manager: manager))
-        }
 
         let mode = manager.triggerMode(for: target)
         let capability = ActionHold.capability(action)
@@ -251,17 +248,9 @@ final class PanelInspectorViewController: NSViewController {
         inner.addArrangedSubview(button)
         button.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
 
-        if let name = profileName, !overridden {
-            let tag = NSTextField(labelWithString: tr("profile.inheritedGlobal"))
-            tag.font = .systemFont(ofSize: 10.5)
-            tag.textColor = WandColors.secondaryText
-            let link = linkButton(String(format: tr(trigger == .single ? "profile.overrideLink.single" : "profile.overrideLink.double"), name),
-                                  action: trigger == .single ? #selector(overrideSingle) : #selector(overrideDouble))
-            let row = NSStackView(views: [tag, NSView(), link])
-            row.orientation = .horizontal
-            row.spacing = 6
-            inner.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
+        if let name = profileName {
+            inner.addArrangedSubview(profileRow(trigger, profile: name, overridden: overridden, target: target, manager: manager))
+            inner.arrangedSubviews.last?.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
         }
 
         switch action {
@@ -365,35 +354,39 @@ final class PanelInspectorViewController: NSViewController {
 
     // MARK: App profiles (FEAT-02)
 
-    /// "● Click overridden in Keynote · Global: Enter  [Revert]" (design ③).
-    private func overrideCard(_ trigger: PanelTrigger, profile: String, global: MappingItem, target: MappingTarget,
-                              manager: MenuBarManager) -> NSView {
-        let dot = OverrideDotView()
-        let title = label(String(format: tr(trigger == .single ? "profile.overridden" : "profile.overridden.double"), profile),
-                          size: 12, weight: .medium)
-        let globalTitle = global.action == .none ? tr("mapping.none")
-            : global.action.isModifierKey ? global.action.panelTitle : manager.displayTitle(for: global.action, target: target, item: global)
-        let detail = label(String(format: tr("profile.globalValue"), globalTitle), size: 11, color: WandColors.secondaryText)
-        // Wrap beside the Revert button instead of being clipped by it.
-        title.preferredMaxLayoutWidth = 125
-        detail.preferredMaxLayoutWidth = 125
-        let text = NSStackView(views: [title, detail])
-        text.orientation = .vertical
-        text.alignment = .leading
-        text.spacing = 1
-        let revert = NSButton(title: tr("profile.revert"), target: self, action: trigger == .single ? #selector(revertSingle) : #selector(revertDouble))
-        revert.bezelStyle = .rounded
-        revert.controlSize = .small
-        if #available(macOS 11.0, *) { revert.image = NSImage(systemSymbolName: "arrow.uturn.backward", accessibilityDescription: nil) }
-        revert.imagePosition = .imageLeading
-        revert.setAccessibilityLabel(String(format: tr("profile.revert.a11y"), tr(trigger == .single ? "trigger.single" : "trigger.double")))
-        let row = NSStackView(views: [dot, text, NSView(), revert])
+    /// Under the action button (design ③, QA E1): overridden — "● Overridden in “Keynote” ·
+    /// Global: Enter" with a Revert link; inherited — "Inherited from Global" with an Override…
+    /// link. A long app name truncates the text, never the link.
+    private func profileRow(_ trigger: PanelTrigger, profile: String, overridden: Bool, target: MappingTarget,
+                            manager: MenuBarManager) -> NSView {
+        var views: [NSView] = []
+        let text: String
+        let link: NSButton
+        if overridden {
+            let global = manager.globalItem(for: target)
+            let globalTitle = global.action == .none ? tr("mapping.none")
+                : global.action.isModifierKey ? global.action.panelTitle : manager.displayTitle(for: global.action, target: target, item: global)
+            text = String(format: tr("profile.overridden"), profile, globalTitle)
+            link = linkButton(tr("profile.revert"), action: trigger == .single ? #selector(revertSingle) : #selector(revertDouble))
+            link.setAccessibilityLabel(String(format: tr("profile.revert.a11y"), tr(trigger == .single ? "trigger.single" : "trigger.double")))
+            views.append(OverrideDotView())
+        } else {
+            text = tr("profile.inheritedGlobal")
+            link = linkButton(String(format: tr(trigger == .single ? "profile.overrideLink.single" : "profile.overrideLink.double"), profile),
+                              action: trigger == .single ? #selector(overrideSingle) : #selector(overrideDouble))
+        }
+        let field = NSTextField(labelWithString: text)
+        field.font = .systemFont(ofSize: 12)
+        field.textColor = WandColors.secondaryText
+        field.lineBreakMode = .byTruncatingTail
+        field.toolTip = text
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        views += [field, NSView(), link]
+        let row = NSStackView(views: views)
         row.orientation = .horizontal
         row.alignment = .centerY
         row.spacing = 6
-        let card = PanelGroupBox()
-        card.setContent(row)
-        return card
+        return row
     }
 
     @objc private func revertSingle() { revert(.single) }
