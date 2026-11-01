@@ -61,6 +61,11 @@ final class InputHarness {
     var doubles: [String: RemoteAction] = [:]
     /// Trigger modes by storage key ("siri", "double:siri").
     var modes: [String: TriggerMode] = [:]
+    /// FEAT-02: when set, bindings come from this configuration for the `frontmost` app.
+    var configuration: MappingConfiguration?
+    var frontmost: String?
+    /// The items performed (their snapshot data).
+    private(set) var performedItems: [MappingItem] = []
     /// Hold output: "begin:siri=rightCmd", "end:unspecified/siri".
     private(set) var holdLog: [String] = []
 
@@ -79,7 +84,12 @@ final class InputHarness {
         let scheduler = InputManualScheduler(clock: clock)
         self.scheduler = scheduler
         pipeline = InputPipeline(configuration: configuration, clock: clock, scheduler: scheduler)
-        pipeline.bindingLookup = { [unowned self] button in
+        pipeline.bindingLookup = { [unowned self] button, _ in
+            // FEAT-02: with a configuration, bindings resolve for `frontmost` like the App's.
+            if let config = self.configuration {
+                return config.bindings(for: button, app: ActiveProfile.bundleID(frontmost: self.frontmost, own: "com.wand.app",
+                                                                                 profiles: config.apps))
+            }
             let single = InputBinding(action: self.singles[button] ?? .none, storageKey: button,
                                       mode: self.modes[button] ?? .tap)
             let doubleAction = self.doubles[button] ?? .none
@@ -89,7 +99,10 @@ final class InputHarness {
                                mode: self.modes[MappingTarget.doubleClick(button).storageKey] ?? .tap)
             return (single, double)
         }
-        pipeline.onPerform = { [unowned self] in self.performed.append("\($0.storageKey)=\($0.action.rawValue)") }
+        pipeline.onPerform = { [unowned self] in
+            self.performed.append("\($0.storageKey)=\($0.action.rawValue)")
+            self.performedItems.append($0.item)
+        }
         pipeline.onHoldBegin = { [unowned self] b, _ in self.holdLog.append("begin:\(b.storageKey)=\(b.action.rawValue)") }
         pipeline.onHoldEnd = { [unowned self] h in self.holdLog.append("end:\(h)") }
         pipeline.onSelectDown = { [unowned self] in self.mouse.append("down") }

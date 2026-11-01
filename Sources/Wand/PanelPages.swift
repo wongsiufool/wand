@@ -120,12 +120,22 @@ final class PanelListView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         case "key": text = name(key)
         case "single": text = label.single
         case "double": text = PanelKeyName.isLocked(key) ? "—" : (label.double ?? "—")
-        default: text = PanelKeyName.isLocked(key) ? tr("list.fixed") : tr("profile.global")
+        default:
+            // FEAT-02: which layer the key's values come from in the edited profile.
+            if PanelKeyName.isLocked(key) {
+                text = tr("list.fixed")
+            } else if let id = manager.editingProfile, let profile = manager.configuration.app(id) {
+                text = label.marker == .overridden ? profile.name : tr("profile.inherited")
+            } else {
+                text = tr("profile.global")
+            }
         }
         let field = NSTextField(labelWithString: text)
         field.lineBreakMode = .byTruncatingTail
         field.font = .systemFont(ofSize: 12.5, weight: id == "key" ? .medium : .regular)
-        let secondary = id == "profile" || (id != "key" && text == "—") || (id == "single" && label.isEmpty)
+        let inherited = (id == "single" && label.singleInherited) || (id == "double" && label.doubleInherited)
+        let secondary = (id == "profile" && label.marker != .overridden) || (id != "key" && text == "—")
+            || (id == "single" && label.isEmpty) || inherited
         field.textColor = secondary ? WandColors.secondaryText : .labelColor
         let cell = ListCellView()
         cell.restingColor = field.textColor ?? .labelColor

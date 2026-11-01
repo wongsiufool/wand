@@ -31,6 +31,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var rcdController: DeviceRCDController?
     private var frontmostAppObserver: NSObjectProtocol?
     private var sleepObserver: NSObjectProtocol?
+    private var appQuitObserver: NSObjectProtocol?
     private var signalSources: [DispatchSourceSignal] = []
     private var didCleanup = false
 
@@ -110,11 +111,21 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         menuBarManager.onConfigurationChanged = { [weak pipeline] reason in
             pipeline?.configurationChanged(reason: reason)
         }
+        // FEAT-02: presses resolve their profile themselves; this drops parked clicks (rule in
+        // InputProfileTests) and updates the active profile shown in the panel.
         frontmostAppObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
-        ) { [weak pipeline] _ in
+        ) { [weak pipeline, weak menuBarManager] _ in
             pipeline?.configurationChanged(reason: "frontmost app changed")
+            menuBarManager?.refreshActiveProfile()
         }
+        // A profiled app that quits stops being frontmost: fall back to global at once.
+        appQuitObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main
+        ) { [weak menuBarManager] _ in
+            menuBarManager?.refreshActiveProfile()
+        }
+        menuBarManager.refreshActiveProfile()
 
         // FEAT-01 (audit constraint 2): nothing stays held through sleep.
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -259,11 +270,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private func cleanup() {
         guard !didCleanup else { return }
         didCleanup = true
-        for observer in [frontmostAppObserver, sleepObserver].compactMap({ $0 }) {
+        for observer in [frontmostAppObserver, sleepObserver, appQuitObserver].compactMap({ $0 }) {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
         }
         frontmostAppObserver = nil
         sleepObserver = nil
+        appQuitObserver = nil
         // Releases a drag in progress (mouseUp) and every held key (FEAT-01), hands held media
         // keys back to the system and closes every HID interface, before returning.
         deviceLifecycle?.shutdown()

@@ -9,7 +9,7 @@
 import AppKit
 import WandCore
 
-final class PanelWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate {
+final class PanelWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSMenuDelegate {
     private weak var manager: MenuBarManager?
     private let appStatus: AppStatus
     private let split = NSSplitViewController()
@@ -29,6 +29,8 @@ final class PanelWindowController: NSWindowController, NSWindowDelegate, NSToolb
     private var justUsedTimer: Timer?
     private var lastColumns: PanelWindowMetrics.Columns?
     private let viewMode = NSSegmentedControl()
+    /// Kept alive while its menu is open (FEAT-02).
+    private var addProfileMenu: AddProfileMenu?
 
     init(manager: MenuBarManager) {
         self.manager = manager
@@ -90,6 +92,12 @@ final class PanelWindowController: NSWindowController, NSWindowDelegate, NSToolb
         window?.contentViewController = split
 
         sidebar.onSelectPage = { [weak self] page in self?.show(page) }
+        // FEAT-02: app profiles.
+        sidebar.onSelectProfile = { [weak self] id in self?.editProfile(id) }
+        sidebar.onAddProfile = { [weak self] row in self?.showAddProfileMenu(at: row) }
+        sidebar.onDeleteProfile = { [weak self] id in self?.confirmDeleteProfile(id) }
+        manager?.onActiveProfileChanged = { [weak self] _ in self?.refreshProfiles() }
+        refreshProfiles()
         content.diagram.onSelect = { [weak self] key in self?.select(key) }
         content.diagram.onActivate = { [weak self] key in self?.activate(key) }
         content.diagram.labelProvider = { [weak manager] key in manager?.panelLabel(key) ?? .init(single: "", double: nil, isEmpty: true) }
@@ -120,7 +128,7 @@ final class PanelWindowController: NSWindowController, NSWindowDelegate, NSToolb
 
     func show(_ page: PanelPage) {
         self.page = page
-        sidebar.select(page)
+        sidebar.select(page, profile: manager?.editingProfile)
         content.show(page: page, list: showsList)
         setViewModeItemShown(page == .mapping)
         // Settings pages have no inspector.
@@ -129,7 +137,11 @@ final class PanelWindowController: NSWindowController, NSWindowDelegate, NSToolb
         switch page {
         case .mapping:
             window?.title = tr("panel.section.mapping")
-            setSubtitle(tr("panel.subtitle.global"))
+            if let id = manager?.editingProfile, let profile = manager?.configuration.app(id) {
+                setSubtitle(String(format: tr("panel.subtitle.app"), profile.name))
+            } else {
+                setSubtitle(tr("panel.subtitle.global"))
+            }
         case .general:
             window?.title = tr("settings.general")
             setSubtitle(tr("settings.subtitle"))
@@ -172,6 +184,100 @@ final class PanelWindowController: NSWindowController, NSWindowDelegate, NSToolb
     private func mappingsChanged() {
         content.diagram.reload()
         content.list.reload()
+        refreshProfiles()
+    }
+
+    // MARK: App profiles (FEAT-02)
+
+    private func refreshProfiles() {
+        guard let manager = manager else { return }
+        sidebar.setProfiles(manager.appProfiles.map {
+            .init(bundleID: $0.bundleID, name: $0.name, count: $0.overriddenButtons.count, isActive: manager.activeProfile == $0.bundleID)
+        })
+    }
+
+    /// The sidebar chose a profile (nil = global): the diagram, list and inspector show it.
+    func editProfile(_ id: String?) {
+        guard let manager = manager else { return }
+        inspector.cancelLearning()
+        manager.editingProfile = id
+        sidebar.select(.mapping, profile: manager.editingProfile)
+        show(.mapping)
+        mappingsChanged()
+        inspector.show(key: selectedKey, outline: selector.outline, force: true)
+    }
+
+    private func showAddProfileMenu(at row: NSView) {
+        guard let manager = manager else { return }
+        let builder = AddProfileMenu(existing: Set(manager.appProfiles.map(\.bundleID)))
+        builder.onChoose = { [weak self] id, name in
+            self?.manager?.addProfile(bundleID: id, name: name)
+            self?.editProfile(id)
+        }
+        addProfileMenu = builder
+        builder.makeMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: row.bounds.height + 4), in: row)
+    }
+
+    private func confirmDeleteProfile(_ id: String) {
+        guard let manager = manager, let profile = manager.configuration.app(id), let window = window else { return }
+        let alert = NSAlert()
+        alert.messageText = String(format: tr("profile.delete.title"), profile.name)
+        alert.informativeText = tr("profile.delete.body")
+        alert.addButton(withTitle: tr("profile.delete.confirm"))
+        alert.addButton(withTitle: tr("alert.cancel"))
+        alert.buttons.first?.hasDestructiveAction = true
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            let wasEditing = manager.editingProfile == id
+            manager.removeProfile(id)
+            if wasEditing { self?.editProfile(nil) } else { self?.mappingsChanged() }
+        }
+    }
+
+    @objc private func copyProfile(_ sender: Any?) {
+        guard let manager = manager, let source = manager.editingProfile, let window = window,
+              let anchor = window.contentView else { return }
+        let builder = AddProfileMenu(existing: Set(manager.appProfiles.map(\.bundleID)))
+        builder.onChoose = { [weak self] id, name in
+            self?.manager?.addProfile(bundleID: id, name: name, copyingFrom: source)
+            self?.editProfile(id)
+        }
+        addProfileMenu = builder
+        let point = NSPoint(x: anchor.bounds.maxX - 260, y: anchor.bounds.maxY - 52)
+        builder.makeMenu().popUp(positioning: nil, at: point, in: anchor)
+    }
+
+    @objc private func revertAllOverrides(_ sender: Any?) {
+        guard let manager = manager, let id = manager.editingProfile else { return }
+        manager.revertAllOverrides(of: id)
+        mappingsChanged()
+        inspector.rebuild()
+    }
+
+    @objc private func deleteEditedProfile(_ sender: Any?) {
+        guard let id = manager?.editingProfile else { return }
+        confirmDeleteProfile(id)
+    }
+
+    /// The More menu: the profile actions when an app profile is shown, then Reset (design ③).
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        if page == .mapping, let manager = manager, let id = manager.editingProfile, let profile = manager.configuration.app(id) {
+            let items: [(String, Selector, Bool)] = [
+                (String(format: tr("profile.copyAs"), profile.name), #selector(copyProfile(_:)), true),
+                (tr("profile.revertAll"), #selector(revertAllOverrides(_:)), !profile.overrides.isEmpty),
+                (String(format: tr("profile.delete"), profile.name), #selector(deleteEditedProfile(_:)), true),
+            ]
+            for (title, action, enabled) in items {
+                let item = NSMenuItem(title: title, action: enabled ? action : nil, keyEquivalent: "")
+                item.target = self
+                menu.addItem(item)
+            }
+            menu.addItem(.separator())
+        }
+        let reset = NSMenuItem(title: tr("settings.reset.button"), action: #selector(resetFromMenu), keyEquivalent: "")
+        reset.target = self
+        menu.addItem(reset)
     }
 
     @objc private func toggleInspector(_ sender: Any?) {
@@ -344,9 +450,8 @@ final class PanelWindowController: NSWindowController, NSWindowDelegate, NSToolb
             item.toolTip = tr("toolbar.more")
             item.showsIndicator = false
             let menu = NSMenu()
-            let reset = NSMenuItem(title: tr("settings.reset.button"), action: #selector(resetFromMenu), keyEquivalent: "")
-            reset.target = self
-            menu.addItem(reset)
+            menu.delegate = self
+            menuNeedsUpdate(menu)
             item.menu = menu
             return item
         case Self.inspectorItemID:

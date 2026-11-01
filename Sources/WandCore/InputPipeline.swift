@@ -37,10 +37,11 @@ public final class InputPipeline {
     /// The button hard-wired to click / drag (its mapping is locked to leftClick).
     public static let selectButton = "select"
 
-    public typealias BindingLookup = (_ button: String) -> (single: InputBinding, double: InputBinding?)
+    public typealias BindingLookup = (_ button: String, _ device: DeviceID) -> (single: InputBinding, double: InputBinding?)
 
-    /// Current bindings of a button, read when a press is made.
-    public var bindingLookup: BindingLookup = { (InputBinding(action: .none, storageKey: $0), nil) }
+    /// Current bindings of a button on a remote, read once when a press is made: the snapshot
+    /// the press (its tap, its parked click, its hold) runs with, whatever changes afterwards.
+    public var bindingLookup: BindingLookup = { button, _ in (InputBinding(action: .none, storageKey: button), nil) }
     public var onPerform: ((InputBinding) -> Void)?
     /// FEAT-01: a hold binding went down for this press (held / repeated until `onHoldEnd`).
     public var onHoldBegin: ((InputBinding, InputHoldID) -> Void)?
@@ -244,7 +245,7 @@ public final class InputPipeline {
             if button == Self.selectButton {
                 if holds.press(button, device: event.device) { select.press() }
             } else {
-                let bindings = bindingLookup(button)
+                let bindings = bindingLookup(button, event.device)
                 if bindings.single.mode == .hold {
                     // Constraint 1: a held click acts on press — it cannot wait for a second
                     // press, so the double click is not consulted.

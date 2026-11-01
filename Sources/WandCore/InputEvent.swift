@@ -94,11 +94,19 @@ public struct InputBinding: Equatable {
     public var storageKey: String
     /// FEAT-01: tap, or hold (held / repeated while the remote key is down).
     public var mode: TriggerMode
+    /// FEAT-02: the whole item as resolved when the press was made (action, mode and data, from
+    /// the profile in effect then): executing it never looks the mapping up again.
+    public var item: MappingItem
+
+    public init(item: MappingItem, storageKey: String) {
+        self.item = item
+        self.action = item.action
+        self.storageKey = storageKey
+        self.mode = item.effectiveMode
+    }
 
     public init(action: RemoteAction, storageKey: String, mode: TriggerMode = .tap) {
-        self.action = action
-        self.storageKey = storageKey
-        self.mode = ActionHold.effectiveMode(mode, for: action)
+        self.init(item: MappingItem(action: action, mode: mode), storageKey: storageKey)
     }
 }
 

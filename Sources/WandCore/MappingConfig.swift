@@ -82,29 +82,6 @@ public struct MappingLayer: Equatable {
     }
 }
 
-/// Which layer a set of mappings belongs to. Only `.global` exists today; per-app (FEAT-02)
-/// and per-remote layers will override it, resolved most specific first.
-public enum MappingLayerScope: Hashable {
-    case global
-    case app(bundleID: String)
-    case device(String)
-}
-
-/// All mapping layers. Override resolution between layers is not implemented yet: everything
-/// reads `global`.
-public struct MappingConfiguration: Equatable {
-    public var layers: [MappingLayerScope: MappingLayer]
-
-    public init(global: MappingLayer = MappingLayer()) {
-        layers = [.global: global]
-    }
-
-    public var global: MappingLayer {
-        get { layers[.global] ?? MappingLayer() }
-        set { layers[.global] = newValue }
-    }
-}
-
 /// The key-value store the configuration lives in (UserDefaults in the App, a dictionary in
 /// tests). Values are property-list types.
 public protocol MappingKeyValueStore: AnyObject {
@@ -121,8 +98,13 @@ extension UserDefaults: MappingKeyValueStore {}
 /// nothing and an older Wand can still read the file; it adds `mappingSchemaVersion`. Every
 /// entry of every table is decoded on its own: a bad entry is dropped and logged, the rest of
 /// its table survives. Only a table that is not a dictionary at all is lost as a whole.
+///
+/// Schema v2 (FEAT-02) leaves every v1 key as it is — the global layer, read by v1 builds too —
+/// and adds `mappingProfiles`: JSON holding the app profiles' overrides only (D6) and the
+/// reserved device layer. v1 → v2 is therefore lossless by construction: nothing is rewritten,
+/// an empty profile list is added. Profiles decode per profile and per item, like the tables.
 public enum MappingConfigStore {
-    public static let currentSchemaVersion = 1
+    public static let currentSchemaVersion = 2
     public static let schemaVersionKey = "mappingSchemaVersion"
 
     public enum Key {
@@ -133,6 +115,8 @@ public enum MappingConfigStore {
         public static let appActions = "appActions"
         /// FEAT-01: `[storageKey: "hold"]`. A key of its own, so v1 readers simply ignore it.
         public static let triggerModes = "triggerModes"
+        /// FEAT-02 (v2): `{"apps": [{bundleID, name, overrides: {storageKey: item}}], "devices": {…}}`.
+        public static let profiles = "mappingProfiles"
         /// Set once the carry-over from com.mavrick.app has run.
         public static let legacyDomainMigrated = "legacyDomainMigrated"
     }
@@ -201,13 +185,80 @@ public enum MappingConfigStore {
         )
         reportUnknownNewlineModes(store.object(forKey: Key.textActions), &problems)
         repairDanglingActions(&layer, &problems)
+        let (apps, devices) = profiles(store.object(forKey: Key.profiles), &problems)
 
         // Also rewrite when resolution changed a table (migrated rawValues, backfilled defaults).
         let needsSave = storedVersion < currentSchemaVersion || !problems.isEmpty
             || encodeActions(layer.buttonMappings) != (store.object(forKey: Key.buttonMappings) as? [String: String])
             || (doubles.isEmpty ? false : encodeActions(layer.doubleClickMappings) != doubles)
-        return LoadResult(configuration: MappingConfiguration(global: layer), storedSchemaVersion: storedVersion,
-                          problems: problems, needsSave: needsSave)
+        return LoadResult(configuration: MappingConfiguration(global: layer, apps: apps, devices: devices),
+                          storedSchemaVersion: storedVersion, problems: problems, needsSave: needsSave)
+    }
+
+    // MARK: Profiles (v2)
+
+    private struct ProfilesFile: Codable {
+        struct App: Codable {
+            var bundleID: String
+            var name: String
+            var overrides: [String: MappingItem]
+        }
+        var apps: [App]
+        var devices: [String: [String: MappingItem]]
+    }
+
+    /// Decodes the profiles: a profile without a bundle id, an undecodable or incomplete item
+    /// is dropped on its own (reported); the rest survives.
+    static func profiles(_ raw: Any?, _ problems: inout [String]) -> ([AppProfile], [String: [String: MappingItem]]) {
+        guard let raw = raw else { return ([], [:]) }
+        guard let data = raw as? Data, let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            problems.append("\(Key.profiles): not a JSON object, profiles reset")
+            return ([], [:])
+        }
+        func items(_ raw: Any?, _ owner: String) -> [String: MappingItem] {
+            guard let dict = raw as? [String: Any] else { return [:] }
+            var result: [String: MappingItem] = [:]
+            for (key, value) in dict {
+                // (a bare string or number is not a valid top-level JSON object: it would raise)
+                guard JSONSerialization.isValidJSONObject(value), let itemData = try? JSONSerialization.data(withJSONObject: value),
+                      let item = try? JSONDecoder().decode(MappingItem.self, from: itemData) else {
+                    problems.append("\(Key.profiles)[\(owner)][\(key)]: undecodable, dropped")
+                    continue
+                }
+                guard item.isComplete else {
+                    problems.append("\(Key.profiles)[\(owner)][\(key)]: \(item.action.rawValue) has no data, dropped")
+                    continue
+                }
+                result[key] = item.trimmed
+            }
+            return result
+        }
+        var apps: [AppProfile] = []
+        for entry in object["apps"] as? [Any] ?? [] {
+            guard let app = entry as? [String: Any], let id = app["bundleID"] as? String, !id.isEmpty else {
+                problems.append("\(Key.profiles): app profile without a bundle id, dropped")
+                continue
+            }
+            guard !apps.contains(where: { $0.bundleID == id }) else {
+                problems.append("\(Key.profiles)[\(id)]: duplicate profile, dropped")
+                continue
+            }
+            apps.append(AppProfile(bundleID: id, name: app["name"] as? String ?? id, overrides: items(app["overrides"], id)))
+        }
+        var devices: [String: [String: MappingItem]] = [:]
+        for (device, value) in object["devices"] as? [String: Any] ?? [:] {
+            devices[device] = items(value, "device \(device)")
+        }
+        return (apps, devices)
+    }
+
+    public static func saveProfiles(_ configuration: MappingConfiguration, to store: MappingKeyValueStore) {
+        let file = ProfilesFile(apps: configuration.apps.map { .init(bundleID: $0.bundleID, name: $0.name, overrides: $0.overrides) },
+                                devices: configuration.devices)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        if let data = try? encoder.encode(file) { store.set(data, forKey: Key.profiles) }
+        stampVersion(store)
     }
 
     /// TextActionSpec falls back to `.return` for an unknown `newlineMode` on its own; this only
@@ -307,8 +358,9 @@ public enum MappingConfigStore {
         table.mapValues(\.rawValue)
     }
 
-    /// Write the whole configuration (the global layer; other layers are not persisted yet).
+    /// Write the whole configuration: the global layer in its v1 keys, then the profiles.
     public static func save(_ configuration: MappingConfiguration, to store: MappingKeyValueStore) {
+        saveProfiles(configuration, to: store)
         let layer = configuration.global
         saveButtonMappings(layer.buttonMappings, to: store)
         saveDoubleClickMappings(layer.doubleClickMappings, to: store)

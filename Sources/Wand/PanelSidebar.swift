@@ -17,6 +17,25 @@ enum PanelPage: Equatable {
 
 final class PanelSidebarViewController: NSViewController {
     var onSelectPage: ((PanelPage) -> Void)?
+    /// FEAT-02: a mapping profile was chosen (nil = global); the page is `.mapping`.
+    var onSelectProfile: ((String?) -> Void)?
+    /// "Add App Profile…" was clicked (the row, for anchoring the menu).
+    var onAddProfile: ((NSView) -> Void)?
+    /// A profile row's context menu asked to delete it.
+    var onDeleteProfile: ((String) -> Void)?
+
+    /// One app profile row: bundle id, name, overridden keys.
+    struct ProfileRow: Equatable {
+        var bundleID: String
+        var name: String
+        var count: Int
+        var isActive: Bool
+    }
+
+    private var profileRows: [String: SidebarRow] = [:]
+    private var addProfileRow: SidebarRow?
+    private var selectedPage: PanelPage = .mapping
+    private var selectedProfile: String?
 
     private let pageStack = NSStackView()
     private let remoteStack = NSStackView()
@@ -32,7 +51,15 @@ final class PanelSidebarViewController: NSViewController {
 
         pageStack.addArrangedSubview(sectionLabel(tr("sidebar.section.mapping")))
         add(.mapping, symbol: "globe", title: tr("profile.global"))
-        pageStack.setCustomSpacing(14, after: rows[.mapping]!)
+        let addRow = SidebarRow(symbol: "plus", title: tr("profile.add"), secondary: true)
+        addRow.onPress = { [weak self, weak addRow] in
+            guard let self = self, let row = addRow else { return }
+            self.onAddProfile?(row)
+        }
+        addProfileRow = addRow
+        pageStack.addArrangedSubview(addRow)
+        addRow.widthAnchor.constraint(equalTo: pageStack.widthAnchor).isActive = true
+        pageStack.setCustomSpacing(14, after: addRow)
         pageStack.addArrangedSubview(sectionLabel(tr("sidebar.section.settings")))
         add(.general, symbol: "slider.horizontal.3", title: tr("settings.general"))
         add(.permissions, symbol: "lock.shield", title: tr("sidebar.permissions"))
@@ -85,7 +112,8 @@ final class PanelSidebarViewController: NSViewController {
     private func add(_ page: PanelPage, symbol: String, title: String) {
         let row = SidebarRow(symbol: symbol, title: title)
         row.onPress = { [weak self] in
-            self?.select(page)
+            self?.select(page, profile: nil)
+            if page == .mapping { self?.onSelectProfile?(nil) }
             self?.onSelectPage?(page)
         }
         rows[page] = row
@@ -93,8 +121,46 @@ final class PanelSidebarViewController: NSViewController {
         row.widthAnchor.constraint(equalTo: pageStack.widthAnchor).isActive = true
     }
 
-    func select(_ page: PanelPage) {
-        for (p, row) in rows { row.isSelected = p == page }
+    /// FEAT-02: the app profiles, listed under Global in sidebar order (design ③).
+    func setProfiles(_ profiles: [ProfileRow]) {
+        profileRows.values.forEach { $0.removeFromSuperview() }
+        profileRows.removeAll()
+        guard let global = rows[.mapping] else { return }
+        var index = pageStack.arrangedSubviews.firstIndex(of: global).map { $0 + 1 } ?? 1
+        for profile in profiles {
+            let row = SidebarRow(image: AppIcons.icon(forBundleID: profile.bundleID), title: profile.name)
+            row.setTrailingText(profile.count > 0 ? "\(profile.count)" : "",
+                                label: String(format: tr("profile.count.a11y"), profile.count))
+            row.toolTip = profile.isActive ? String(format: tr("profile.activeTip"), profile.name) : nil
+            row.onPress = { [weak self] in
+                self?.select(.mapping, profile: profile.bundleID)
+                self?.onSelectProfile?(profile.bundleID)
+                self?.onSelectPage?(.mapping)
+            }
+            let menu = NSMenu()
+            let delete = NSMenuItem(title: String(format: tr("profile.delete"), profile.name), action: #selector(deleteFromMenu(_:)), keyEquivalent: "")
+            delete.target = self
+            delete.representedObject = profile.bundleID
+            menu.addItem(delete)
+            row.menu = menu
+            pageStack.insertArrangedSubview(row, at: index)
+            row.widthAnchor.constraint(equalTo: pageStack.widthAnchor).isActive = true
+            profileRows[profile.bundleID] = row
+            index += 1
+        }
+        select(selectedPage, profile: selectedProfile)
+    }
+
+    @objc private func deleteFromMenu(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        onDeleteProfile?(id)
+    }
+
+    func select(_ page: PanelPage, profile: String? = nil) {
+        selectedPage = page
+        selectedProfile = page == .mapping ? profile : nil
+        for (p, row) in rows { row.isSelected = p == page && (p != .mapping || selectedProfile == nil) }
+        for (id, row) in profileRows { row.isSelected = page == .mapping && selectedProfile == id }
     }
 
     /// The status icon after "Permissions & Setup": a green check, or orange when something is off.
@@ -140,6 +206,25 @@ final class SidebarRow: NSButton {
     private let label = NSTextField(labelWithString: "")
     private let trailing = NSImageView()
 
+    private let trailingText = NSTextField(labelWithString: "")
+    /// "Add App Profile…": secondary text, never selected.
+    private var isSecondary = false
+    /// An app icon (full colour) instead of a tinted symbol.
+    private var keepsIconColors = false
+
+    convenience init(image: NSImage?, title: String) {
+        self.init(symbol: "app", title: title)
+        keepsIconColors = true
+        icon.image = image
+        refresh()
+    }
+
+    convenience init(symbol: String, title: String, secondary: Bool) {
+        self.init(symbol: symbol, title: title)
+        isSecondary = secondary
+        refresh()
+    }
+
     init(symbol: String, title: String) {
         super.init(frame: .zero)
         self.title = ""
@@ -152,7 +237,10 @@ final class SidebarRow: NSButton {
         icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         label.stringValue = title
         label.font = .systemFont(ofSize: 13)
-        for v in [icon, label, trailing] as [NSView] {
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        trailingText.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+        for v in [icon, label, trailing, trailingText] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
@@ -164,6 +252,10 @@ final class SidebarRow: NSButton {
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
             trailing.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             trailing.centerYAnchor.constraint(equalTo: centerYAnchor),
+            icon.heightAnchor.constraint(equalToConstant: 18),
+            trailingText.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            trailingText.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingText.leadingAnchor, constant: -6),
         ])
         setAccessibilityLabel(title)
         refresh()
@@ -178,9 +270,18 @@ final class SidebarRow: NSButton {
         refresh()
     }
 
+    /// The override count at the row's end (design: NSTextField at the row end).
+    func setTrailingText(_ text: String, label a11y: String) {
+        trailingText.stringValue = text
+        setAccessibilityLabel(text.isEmpty ? label.stringValue : "\(label.stringValue), \(a11y)")
+        refresh()
+    }
+
     private func refresh() {
-        label.textColor = isSelected ? .alternateSelectedControlTextColor : .labelColor
-        icon.contentTintColor = isSelected ? .alternateSelectedControlTextColor : WandColors.accentText
+        label.textColor = isSelected ? .alternateSelectedControlTextColor : (isSecondary ? WandColors.secondaryText : .labelColor)
+        trailingText.textColor = isSelected ? .alternateSelectedControlTextColor : WandColors.secondaryText
+        icon.contentTintColor = keepsIconColors ? nil
+            : isSelected ? .alternateSelectedControlTextColor : (isSecondary ? WandColors.secondaryText : WandColors.accentText)
         setAccessibilityValue(isSelected ? tr("sidebar.selected") : nil)
         needsDisplay = true
     }

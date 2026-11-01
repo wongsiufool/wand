@@ -21,7 +21,14 @@ final class PanelDiagramView: NSView {
         /// FEAT-01: the click / double click is held ("Hold") or repeated ("Repeat").
         var singleTag: ActionHold.Tag? = nil
         var doubleTag: ActionHold.Tag? = nil
+        /// FEAT-02, in an app profile: the key overrides something (accent dot), or inherits
+        /// everything ("Inherited" tag); per chip, whether it shows an inherited value (dashed).
+        var marker: Marker = .none
+        var singleInherited = false
+        var doubleInherited = false
     }
+
+    enum Marker { case none, overridden, inherited }
 
     var outline: RemoteOutline = .gen23 { didSet { if outline != oldValue { relayout() } } }
     var selectedKey: String? { didSet { if selectedKey != oldValue { needsDisplay = true; announceSelection() } } }
@@ -238,10 +245,15 @@ final class PanelDiagramView: NSView {
             let chipWidth = chipSize(label.single, tag: label.singleTag).width
             let chip = CGRect(x: row.maxX - chipWidth, y: row.minY, width: chipWidth, height: 22)
             drawChip(label.single, prefix: nil, tag: label.singleTag, in: chip,
-                     style: label.isEmpty ? .empty : (isSel ? .selected : .normal))
+                     style: label.isEmpty ? .empty : label.singleInherited ? .inherited : (isSel ? .selected : .normal))
             let name = "\(arrows[i]) \(keyName(key))"
-            drawString(name, at: CGRect(x: row.minX, y: row.minY + 3, width: chip.minX - row.minX - 6, height: 16), size: 11.5,
+            let nameRect = CGRect(x: row.minX, y: row.minY + 3, width: chip.minX - row.minX - 6, height: 16)
+            drawString(name, at: nameRect, size: 11.5,
                        weight: isSel ? .semibold : .medium, color: isSel ? WandColors.accentText : WandColors.secondaryText, alignRight: true)
+            if label.marker == .overridden {
+                let w = (name as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11.5, weight: isSel ? .semibold : .medium)]).width
+                drawOverrideDot(at: CGPoint(x: nameRect.maxX - w - 9, y: nameRect.midY))
+            }
         }
     }
 
@@ -257,15 +269,58 @@ final class PanelDiagramView: NSView {
         dot.fill()
     }
 
-    private enum ChipStyle { case normal, selected, empty }
+    private enum ChipStyle { case normal, selected, empty, inherited }
+
+    private static let inheritedTagFont = NSFont.systemFont(ofSize: 10)
+
+    /// Design ③: a 6 pt accent dot before the name of a key with an override.
+    private func drawOverrideDot(at center: CGPoint) {
+        NSColor.controlAccentColor.setFill()
+        NSBezierPath(ovalIn: CGRect(x: center.x - 3, y: center.y - 3, width: 6, height: 6)).fill()
+    }
+
+    /// Design ③: the small bordered "Inherited" tag before the name of a key that overrides
+    /// nothing. Returns its width.
+    @discardableResult
+    private func drawInheritedTag(x: CGFloat, midY: CGFloat) -> CGFloat {
+        let text = tr("profile.inherited") as NSString
+        let attrs: [NSAttributedString.Key: Any] = [.font: Self.inheritedTagFont, .foregroundColor: WandColors.secondaryText]
+        let size = text.size(withAttributes: attrs)
+        let rect = CGRect(x: x, y: midY - 7, width: ceil(size.width + 6), height: 14)
+        let path = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4)
+        NSColor.separatorColor.setStroke()
+        path.lineWidth = 1
+        path.stroke()
+        text.draw(at: CGPoint(x: rect.minX + 3, y: rect.midY - size.height / 2), withAttributes: attrs)
+        return rect.width
+    }
+
+    private static func inheritedTagWidth() -> CGFloat {
+        ceil((tr("profile.inherited") as NSString).size(withAttributes: [.font: inheritedTagFont]).width + 6)
+    }
 
     private func drawLabelBlock(name: String, label: Label, in frame: CGRect, alignRight: Bool, selected: Bool) {
-        drawString(name, at: CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: 16), size: 11.5,
+        let nameFont = NSFont.systemFont(ofSize: 11.5, weight: selected ? .semibold : .medium)
+        let nameWidth = min((name as NSString).size(withAttributes: [.font: nameFont]).width, frame.width)
+        // The marker sits before the name, on the leader's side (left of it either way).
+        let markerWidth: CGFloat = label.marker == .overridden ? 11 : label.marker == .inherited ? Self.inheritedTagWidth() + 5 : 0
+        let nameRect = alignRight
+            ? CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: 16)
+            : CGRect(x: frame.minX + markerWidth, y: frame.minY, width: frame.width - markerWidth, height: 16)
+        drawString(name, at: nameRect, size: 11.5,
                    weight: selected ? .semibold : .medium, color: selected ? WandColors.accentText : WandColors.secondaryText,
                    alignRight: alignRight)
-        let style: ChipStyle = label.isEmpty ? .empty : (selected ? .selected : .normal)
+        let markerX = alignRight ? frame.maxX - nameWidth - markerWidth : frame.minX
+        switch label.marker {
+        case .overridden: drawOverrideDot(at: CGPoint(x: markerX + 3, y: frame.minY + 8.5))
+        case .inherited: drawInheritedTag(x: markerX, midY: frame.minY + 8.5)
+        case .none: break
+        }
+        let style: ChipStyle = label.isEmpty ? .empty : label.singleInherited ? .inherited : (selected ? .selected : .normal)
         var chips: [(String, String?, ActionHold.Tag?, ChipStyle)] = [(label.single, nil, label.singleTag, style)]
-        if let double = label.double { chips.append((double, tr("trigger.double"), label.doubleTag, selected ? .selected : .normal)) }
+        if let double = label.double {
+            chips.append((double, tr("trigger.double"), label.doubleTag, label.doubleInherited ? .inherited : (selected ? .selected : .normal)))
+        }
         var widths = chips.map { chipSize($0.0, prefix: $0.1, tag: $0.2).width }
         let total = widths.reduce(0, +) + CGFloat(widths.count - 1) * 4
         if total > frame.width, widths.count == 2 { widths[1] = max(40, frame.width - widths[0] - 4) }
@@ -294,7 +349,7 @@ final class PanelDiagramView: NSView {
         case .selected:
             NSColor.controlAccentColor.withAlphaComponent(0.12).setFill(); path.fill()
             NSColor.controlAccentColor.setStroke()
-        case .empty:
+        case .empty, .inherited:
             NSColor.separatorColor.setStroke()
             path.setLineDash([3, 2], count: 2, phase: 0)
         }
@@ -316,7 +371,7 @@ final class PanelDiagramView: NSView {
         }
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
-        let color: NSColor = style == .empty ? WandColors.secondaryText : .labelColor
+        let color: NSColor = style == .empty || style == .inherited ? WandColors.secondaryText : .labelColor
         (text as NSString).draw(in: CGRect(x: x, y: rect.minY + 3, width: max(textEnd - x, 0), height: 17),
                                 withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: color,
                                                  .paragraphStyle: paragraph])
@@ -330,19 +385,29 @@ final class PanelDiagramView: NSView {
         var text: String
         var isHint = false
         var tag: ActionHold.Tag?
+        /// FEAT-02: led by the override dot.
+        var dot = false
 
         var width: CGFloat {
             let t = (text as NSString).size(withAttributes: [.font: isHint ? PanelDiagramView.hintFont : PanelDiagramView.legendFont]).width
-            return t + (tag.map { HoldTagStyle.size(HoldTagStyle.title($0)).width + 4 } ?? 0)
+            return t + (tag.map { HoldTagStyle.size(HoldTagStyle.title($0)).width + 4 } ?? 0) + (dot ? 11 : 0)
         }
     }
 
     private func legendItems() -> [LegendItem] {
-        var parts = [LegendItem(text: tr("panel.legend.center"))]
+        var parts: [LegendItem] = []
+        let keys = RemoteGeometry.of(outline).callouts.map(\.key) + RemoteGeometry.ringKeys
+        let labels = keys.filter { !PanelKeyName.isLocked($0) }.compactMap { labelProvider?($0) }
+        // FEAT-02, in an app profile: how many keys it overrides and how many it inherits.
+        if labels.contains(where: { $0.marker != .none }) {
+            let overridden = labels.filter { $0.marker == .overridden }.count
+            parts.append(LegendItem(text: String(format: tr("panel.legend.overrides"), overridden), dot: true))
+            parts.append(LegendItem(text: String(format: tr("panel.legend.inherits"), labels.count - overridden)))
+        }
+        parts.append(LegendItem(text: tr("panel.legend.center")))
         if outline == .gen1 { parts.append(LegendItem(text: tr("panel.legend.gen1"))) }
         // FEAT-01: the tags are explained once a key uses them.
-        let keys = RemoteGeometry.of(outline).callouts.map(\.key) + RemoteGeometry.ringKeys
-        let tags = Set(keys.compactMap { labelProvider?($0) }.flatMap { [$0.singleTag, $0.doubleTag].compactMap { $0 } })
+        let tags = Set(labels.flatMap { [$0.singleTag, $0.doubleTag].compactMap { $0 } })
         if tags.contains(.hold) { parts.append(LegendItem(text: tr("panel.legend.hold"), tag: .hold)) }
         if tags.contains(.repeating) { parts.append(LegendItem(text: tr("panel.legend.repeat"), tag: .repeating)) }
         parts.append(LegendItem(text: tr("panel.legend.keys")))
@@ -378,6 +443,10 @@ final class PanelDiagramView: NSView {
                                                             .foregroundColor: item.isHint ? WandColors.accentText : WandColors.secondaryText]
                 let textHeight = (item.text as NSString).size(withAttributes: attrs).height
                 var textX = x
+                if item.dot {
+                    drawOverrideDot(at: CGPoint(x: x + 3, y: y + textHeight / 2))
+                    textX += 11
+                }
                 if let tag = item.tag {
                     let title = HoldTagStyle.title(tag)
                     HoldTagStyle.draw(title, x: x, midY: y + textHeight / 2)

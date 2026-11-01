@@ -211,16 +211,17 @@ class MenuBarManager {
     private(set) var isConnected = false
     private(set) var remoteModel: AppleRemoteModel = .unknown
     
-    // Button mappings (stored in UserDefaults)
-    private var buttonMappings: [String: RemoteAction] = [:]
-    private var doubleClickMappings: [String: RemoteAction] = [:]
-
-    // Side tables for the data-backed actions, all keyed by MappingTarget.storageKey.
-    private var learnedShortcuts: [String: LearnedShortcut] = [:]
-    private var textActions: [String: TextActionSpec] = [:]
-    private var appActions: [String: String] = [:]   // storageKey -> bundle identifier
-    /// storageKey → .hold (FEAT-01); missing means tap.
-    private var triggerModes: [String: TriggerMode] = [:]
+    /// Every mapping layer (global + app profiles, FEAT-02), as stored (MappingConfigStore).
+    private(set) var configuration = MappingConfiguration()
+    /// The profile the panel edits: nil = global, else an app profile's bundle id.
+    var editingProfile: String? {
+        didSet { if let id = editingProfile, configuration.app(id) == nil { editingProfile = nil } }
+    }
+    /// The app profile in effect for the frontmost app (nil = global), for display; each press
+    /// resolves its own (`bindings(for:)`), so a switch never waits for this.
+    private(set) var activeProfile: String?
+    /// The active profile changed (toolbar subtitle, sidebar marker).
+    var onActiveProfileChanged: ((String?) -> Void)?
 
     /// Runs mapped actions (synthetic keys, text, clicks, cursor nudges, opening apps).
     var actionExecutor: ActionExecutor?
@@ -295,43 +296,17 @@ class MenuBarManager {
     private func loadConfiguration() {
         let result = MappingConfigStore.load(from: UserDefaults.standard)
         for problem in result.problems { rmDebug("NEW-12 ⚠️ mapping config: \(problem)") }
-        let layer = result.configuration.global
-        buttonMappings = layer.buttonMappings
-        doubleClickMappings = layer.doubleClickMappings
-        learnedShortcuts = layer.learnedShortcuts
-        textActions = layer.textActions
-        appActions = layer.appActions
-        triggerModes = layer.triggerModes
+        configuration = result.configuration
         if result.needsSave {
             MappingConfigStore.save(result.configuration, to: UserDefaults.standard)
             rmDebug("NEW-12 mapping config saved as schema v\(MappingConfigStore.currentSchemaVersion) (was v\(result.storedSchemaVersion))")
         }
     }
 
-    private func saveMappings() {
-        MappingConfigStore.saveButtonMappings(buttonMappings, to: UserDefaults.standard)
+    private func saveConfiguration() {
+        MappingConfigStore.save(configuration, to: UserDefaults.standard)
     }
 
-    private func saveLearnedShortcuts() {
-        MappingConfigStore.saveLearnedShortcuts(learnedShortcuts, to: UserDefaults.standard)
-    }
-
-    private func saveDoubleClickMappings() {
-        MappingConfigStore.saveDoubleClickMappings(doubleClickMappings, to: UserDefaults.standard)
-    }
-
-    private func saveTextActions() {
-        MappingConfigStore.saveTextActions(textActions, to: UserDefaults.standard)
-    }
-
-    private func saveTriggerModes() {
-        MappingConfigStore.saveTriggerModes(triggerModes, to: UserDefaults.standard)
-    }
-
-    private func saveAppActions() {
-        MappingConfigStore.saveAppActions(appActions, to: UserDefaults.standard)
-    }
-    
     /// First-run checklist (FEAT-04); also what the menu's "Pairing & Setup…" opens. Its
     /// "Pairing Guide…" button opens the detailed pairing steps.
     func showOnboarding(mode: OnboardingMode = .setup) {
@@ -375,147 +350,190 @@ class MenuBarManager {
         remoteModel = model
     }
 
-    // MARK: - Mappings
+    // MARK: - Mappings (the profile the panel edits)
 
-    func mapping(for target: MappingTarget) -> RemoteAction {
-        switch target {
-        case .button(let key):      return buttonMappings[key] ?? .none
-        case .doubleClick(let key): return doubleClickMappings[key] ?? .none
+    /// The item a target resolves to in the edited profile (an override, or inherited).
+    func item(for target: MappingTarget) -> MappingItem {
+        configuration.resolve(target, app: editingProfile).item
+    }
+
+    /// An app profile overrides this target (always false while editing global).
+    func isOverridden(_ target: MappingTarget) -> Bool {
+        guard let id = editingProfile else { return false }
+        return configuration.app(id)?.overrides[target.storageKey] != nil
+    }
+
+    /// What the global layer has for a target ("Global: Enter").
+    func globalItem(for target: MappingTarget) -> MappingItem { configuration.global.item(for: target) }
+
+    func mapping(for target: MappingTarget) -> RemoteAction { item(for: target).action }
+
+    /// Changes one item of the edited profile: in an app profile any edit creates (or updates)
+    /// that item's override, starting from what it inherited (D6).
+    private func updateItem(_ target: MappingTarget, reason: String, _ change: (inout MappingItem) -> Void) {
+        var item = self.item(for: target)
+        change(&item)
+        if let id = editingProfile {
+            configuration.setOverride(item, for: target, app: id)
+        } else {
+            configuration.global.setItem(item, for: target)
         }
+        saveConfiguration()
+        onConfigurationChanged?("\(reason): \(editingProfile ?? "global") \(target.storageKey)")
     }
 
     func setMapping(_ action: RemoteAction, for target: MappingTarget) {
-        switch target {
-        case .button(let key):      buttonMappings[key] = action;      saveMappings()
-        case .doubleClick(let key): doubleClickMappings[key] = action; saveDoubleClickMappings()
-        }
-        // Side-table setters (shortcut / text / app) store their data first and then land here.
-        onConfigurationChanged?("mapping changed: \(target.storageKey)")
-    }
-
-    /// The actions offered for one input. Every input gets the full list; the data-backed
-    /// placeholders only appear once their data (shortcut / text / app) has been configured.
-    func availableActions(for target: MappingTarget) -> [RemoteAction] {
-        let key = target.storageKey
-        return RemoteAction.allCases.filter { action in
-            switch action {
-            case .learnedShortcut: return learnedShortcuts[key] != nil
-            case .customText:      return textActions[key] != nil
-            case .openApp:         return appActions[key] != nil
-            default:               return true
-            }
-        }
+        updateItem(target, reason: "mapping changed") { $0.action = action }
     }
 
     // MARK: - Data-backed actions
 
-    func learnedShortcut(for target: MappingTarget) -> LearnedShortcut? { learnedShortcuts[target.storageKey] }
+    func learnedShortcut(for target: MappingTarget) -> LearnedShortcut? { item(for: target).learnedShortcut }
 
     func setLearnedShortcut(_ shortcut: LearnedShortcut, for target: MappingTarget) {
-        learnedShortcuts[target.storageKey] = shortcut
-        saveLearnedShortcuts()
-        setMapping(.learnedShortcut, for: target)
+        updateItem(target, reason: "learned shortcut") {
+            $0.learnedShortcut = shortcut
+            $0.action = .learnedShortcut
+        }
     }
 
-    func textAction(for target: MappingTarget) -> TextActionSpec? { textActions[target.storageKey] }
+    func textAction(for target: MappingTarget) -> TextActionSpec? { item(for: target).text }
 
     func setTextAction(_ spec: TextActionSpec, for target: MappingTarget) {
-        textActions[target.storageKey] = spec
-        saveTextActions()
-        setMapping(.customText, for: target)
+        updateItem(target, reason: "text") {
+            $0.text = spec
+            $0.action = .customText
+        }
+    }
+
+    func appAction(for target: MappingTarget) -> String? { item(for: target).appBundleID }
+
+    func setAppAction(bundleID: String, for target: MappingTarget) {
+        updateItem(target, reason: "app") {
+            $0.appBundleID = bundleID
+            $0.action = .openApp
+        }
     }
 
     // MARK: - Trigger mode (FEAT-01)
 
     /// Tap or hold, as stored (the effective mode also depends on the action: text and apps
     /// always tap).
-    func triggerMode(for target: MappingTarget) -> TriggerMode { triggerModes[target.storageKey] ?? .tap }
+    func triggerMode(for target: MappingTarget) -> TriggerMode { item(for: target).mode }
 
     func setTriggerMode(_ mode: TriggerMode, for target: MappingTarget) {
-        triggerModes[target.storageKey] = mode == .hold ? .hold : nil
-        saveTriggerModes()
-        onConfigurationChanged?("trigger mode changed: \(target.storageKey)")
+        updateItem(target, reason: "trigger mode changed") { $0.mode = mode }
     }
 
     /// The effective mode for the target's current action.
-    func effectiveMode(for target: MappingTarget) -> TriggerMode {
-        ActionHold.effectiveMode(triggerMode(for: target), for: mapping(for: target))
+    func effectiveMode(for target: MappingTarget) -> TriggerMode { item(for: target).effectiveMode }
+
+    // MARK: - App profiles (FEAT-02)
+
+    var appProfiles: [AppProfile] { configuration.apps }
+
+    /// Reverts an override of the edited app profile: the item inherits again.
+    func revert(_ target: MappingTarget) {
+        guard let id = editingProfile else { return }
+        configuration.setOverride(nil, for: target, app: id)
+        saveConfiguration()
+        onConfigurationChanged?("override reverted: \(id) \(target.storageKey)")
     }
 
-    func appAction(for target: MappingTarget) -> String? { appActions[target.storageKey] }
+    func addProfile(bundleID: String, name: String, copyingFrom source: String? = nil) {
+        configuration.addApp(bundleID, name: name, copyingFrom: source)
+        saveConfiguration()
+        refreshActiveProfile()
+        onConfigurationChanged?("profile added: \(bundleID)")
+    }
 
-    func setAppAction(bundleID: String, for target: MappingTarget) {
-        appActions[target.storageKey] = bundleID
-        saveAppActions()
-        setMapping(.openApp, for: target)
+    func removeProfile(_ bundleID: String) {
+        configuration.removeApp(bundleID)
+        if editingProfile == bundleID { editingProfile = nil }
+        saveConfiguration()
+        refreshActiveProfile()
+        onConfigurationChanged?("profile removed: \(bundleID)")
+    }
+
+    func revertAllOverrides(of bundleID: String) {
+        configuration.revertAll(app: bundleID)
+        saveConfiguration()
+        onConfigurationChanged?("overrides reverted: \(bundleID)")
+    }
+
+    /// The frontmost app's profile, or global (Wand's own panel, no bundle id, no profile).
+    static func profileFor(frontmost: NSRunningApplication?, in configuration: MappingConfiguration) -> String? {
+        ActiveProfile.bundleID(frontmost: frontmost?.bundleIdentifier, own: Bundle.main.bundleIdentifier, profiles: configuration.apps)
+    }
+
+    /// The frontmost app changed (or quit): update the displayed active profile.
+    func refreshActiveProfile() {
+        let id = Self.profileFor(frontmost: NSWorkspace.shared.frontmostApplication, in: configuration)
+        guard id != activeProfile else { return }
+        activeProfile = id
+        rmDebug("FEAT-02 active profile: \(id ?? "global")")
+        onActiveProfileChanged?(id)
+    }
+
+    // MARK: - Pressing (the runtime path)
+
+    /// A press's snapshot: the button's bindings for the app frontmost right now, read at the
+    /// press itself (no lag behind a focus switch), app > device > global.
+    func bindings(for button: String) -> (single: InputBinding, double: InputBinding?) {
+        configuration.bindings(for: button, app: Self.profileFor(frontmost: NSWorkspace.shared.frontmostApplication, in: configuration))
     }
 
     /// Title for a data-backed action, showing what it's actually bound to rather than the
     /// generic case name. Falls back to the generic title when nothing is configured yet.
-    func displayTitle(for action: RemoteAction, target: MappingTarget) -> String {
+    func displayTitle(for action: RemoteAction, target: MappingTarget, item: MappingItem? = nil) -> String {
+        let item = item ?? self.item(for: target)
         switch action {
         case .learnedShortcut:
-            return learnedShortcut(for: target)?.label ?? action.displayTitle
+            return item.learnedShortcut?.label ?? action.displayTitle
         case .customText:
-            return textAction(for: target)?.text ?? action.displayTitle
+            return item.text?.text ?? action.displayTitle
         case .openApp:
-            guard let id = appAction(for: target) else { return action.displayTitle }
+            guard let id = item.appBundleID else { return action.displayTitle }
             return String(format: tr("button.action.openApp.named"), InstalledApps.displayName(forBundleID: id))
         default:
             return action.displayTitle
         }
     }
 
-    /// Mappings, every side table and the tunables back to `MappingLayer.factory` /
-    /// `WandTunables.factory`: the same values a first launch gets (ARCH-03).
+    /// Mappings, every side table, the app profiles and the tunables back to
+    /// `MappingLayer.factory` / `WandTunables.factory`: what a first launch gets (ARCH-03).
     func resetMappingsToDefaults() {
-        let factory = MappingLayer.factory
-        buttonMappings = factory.buttonMappings
-        doubleClickMappings = factory.doubleClickMappings
-        learnedShortcuts = factory.learnedShortcuts
-        textActions = factory.textActions
-        appActions = factory.appActions
-        triggerModes = factory.triggerModes
+        configuration = MappingConfiguration(global: MappingLayer.factory)
+        editingProfile = nil
         tunables = .factory
         for key in [WandTunables.Key.dpadStep, WandTunables.Key.tapToClick, WandTunables.Key.scrollSpeed] {
             UserDefaults.standard.removeObject(forKey: key)
         }
-        saveMappings()
-        saveDoubleClickMappings()
-        saveLearnedShortcuts()
-        saveTextActions()
-        saveAppActions()
-        saveTriggerModes()
+        saveConfiguration()
+        refreshActiveProfile()
         onTunablesChanged?(tunables)
         onConfigurationChanged?("mappings reset to defaults")
     }
 
-    func getMapping(for button: String) -> RemoteAction {
-        return buttonMappings[button] ?? .none
-    }
-
-    func getDoubleClickMapping(for button: String) -> RemoteAction { doubleClickMappings[button] ?? .none }
-
     /// FEAT-01: a hold binding went down for `holder` (held or repeated until `endHold`).
-    func beginHold(_ action: RemoteAction, storageKey: String, holder: InputHoldID) {
-        actionExecutor?.beginHold(action, context: context(for: storageKey), holder: holder)
+    func beginHold(_ binding: InputBinding, holder: InputHoldID) {
+        actionExecutor?.beginHold(binding.action, context: context(for: binding.item), holder: holder)
     }
 
     func endHold(_ holder: InputHoldID) {
         actionExecutor?.endHold(holder)
     }
 
-    /// Execute a mapped action as one tap. `storageKey` resolves the data-backed actions — it's
-    /// `MappingTarget.storageKey`, which the HID path already passes as its button name.
-    func execute(_ action: RemoteAction, storageKey: String) {
-        actionExecutor?.execute(action, context: context(for: storageKey))
+    /// Execute a press's binding as one tap, with the data of its snapshot (FEAT-02).
+    func execute(_ binding: InputBinding) {
+        actionExecutor?.execute(binding.action, context: context(for: binding.item))
     }
 
-    private func context(for storageKey: String) -> ActionExecutor.Context {
-        let shortcut = learnedShortcuts[storageKey].map {
+    private func context(for item: MappingItem) -> ActionExecutor.Context {
+        let shortcut = item.learnedShortcut.map {
             ActionShortcut(keyCode: $0.keyCode, modifiers: ActionModifiers(rawValue: $0.flagsRawValue))
         }
-        let text = textActions[storageKey].map { spec -> (String, ActionTextSuffix) in
+        let text = item.text.map { spec -> (String, ActionTextSuffix) in
             switch spec.suffix {
             case .none: return (spec.text, .none)
             case .space: return (spec.text, .space)
@@ -523,8 +541,8 @@ class MenuBarManager {
             }
         }
         return ActionExecutor.Context(
-            shortcut: shortcut, text: text, newline: textActions[storageKey]?.newlineMode ?? .return,
-            appBundleID: appActions[storageKey], dpadStep: dpadStep)
+            shortcut: shortcut, text: text, newline: item.text?.newlineMode ?? .return,
+            appBundleID: item.appBundleID, dpadStep: dpadStep)
     }
 
     private func quitApp() {

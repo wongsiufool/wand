@@ -43,13 +43,11 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
 
     private let targetTitle: String
     private let current: RemoteAction
-    /// The action and the trigger mode chosen in the footer (FEAT-01, design ② v2.4).
-    private let onPick: (RemoteAction, TriggerMode) -> Void
+    /// The action, and the footer's mode to write with it (nil: leave the target's mode).
+    private let onPick: (RemoteAction, TriggerMode?) -> Void
     /// The footer's trigger mode: starts as the target's (the inspector's value), applied with
     /// the pick; a voice search switches it to Hold until the search changes again.
-    private var mode: TriggerMode
-    private let initialMode: TriggerMode
-    private var modeAutoSwitched = false
+    private var footerMode: PickerTriggerMode
     private let modeControl = NSSegmentedControl()
     private let modeHelp = NSTextField(labelWithString: "")
     private let voiceTip = PanelTipView()
@@ -63,11 +61,10 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
     private var isSearching = false
 
     init(targetTitle: String, current: RemoteAction, mode: TriggerMode = .tap, height: CGFloat = PickerPlacement.maximumHeight,
-         onPick: @escaping (RemoteAction, TriggerMode) -> Void) {
+         onPick: @escaping (RemoteAction, TriggerMode?) -> Void) {
         self.targetTitle = targetTitle
         self.current = current
-        self.mode = mode
-        self.initialMode = mode
+        footerMode = PickerTriggerMode(initial: mode)
         self.onPick = onPick
         self.height = height
         super.init(nibName: nil, bundle: nil)
@@ -294,15 +291,8 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
     /// A voice search switches the footer to Hold and says so; leaving it puts back the mode
     /// the user had (unless they changed it meanwhile).
     private func applyVoiceSearch(_ query: String) {
-        let voice = isSearching && ActionHold.isVoiceQuery(query)
-        if voice, mode == .tap, !modeAutoSwitched {
-            mode = .hold
-            modeAutoSwitched = true
-        } else if !voice, modeAutoSwitched {
-            mode = initialMode
-            modeAutoSwitched = false
-        }
-        voiceTip.isHidden = !(voice && modeAutoSwitched)
+        footerMode.searchChanged(isSearching ? query : "")
+        voiceTip.isHidden = !footerMode.showsVoiceTip
     }
 
     /// The footer follows the highlighted action: Hold off for actions that cannot be held,
@@ -312,7 +302,7 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
         let capability = ActionHold.capability(action)
         modeControl.isEnabled = action != .none
         modeControl.setEnabled(capability != .none, forSegment: 1)
-        let effective = ActionHold.effectiveMode(mode, for: action)
+        let effective = ActionHold.effectiveMode(footerMode.mode, for: action)
         modeControl.selectedSegment = effective == .hold ? 1 : 0
         modeHelp.stringValue = effective == .hold
             ? tr(capability == .repeating ? "picker.modeHelp.repeat" : "picker.modeHelp.hold")
@@ -320,8 +310,7 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
     }
 
     @objc private func modeChanged() {
-        mode = modeControl.selectedSegment == 1 ? .hold : .tap
-        modeAutoSwitched = false
+        footerMode.choose(modeControl.selectedSegment == 1 ? .hold : .tap)
         voiceTip.isHidden = true
         updateModeFooter()
     }
@@ -368,7 +357,7 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
     private func pickSelected() {
         let row = actions.selectedRow
         guard rows.indices.contains(row), case .action(let action) = rows[row] else { return }
-        onPick(action, mode)
+        onPick(action, footerMode.modeToWrite(picked: action))
     }
 
     private func moveSelection(by delta: Int) {
@@ -438,7 +427,8 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
             return label
         case .action(let a):
             return PickerActionCell(cap: ActionCatalog.cap(a), title: a.displayTitle, subtitle: a.useText,
-                                    trailing: isSearching ? ActionCatalog.home(of: a).title : nil, isCurrent: a == current)
+                                    trailing: isSearching ? ActionCatalog.home(of: a).title : nil, isCurrent: a == current,
+                                    highlight: isSearching ? search.stringValue.trimmingCharacters(in: .whitespaces) : "")
         }
     }
 }
@@ -506,16 +496,55 @@ private final class PickerCategoryCell: NSTableCellView {
 }
 
 private final class PickerActionCell: NSTableCellView {
-    init(cap: String, title: String, subtitle: String, trailing: String?, isCurrent: Bool) {
+    private let titleField = NSTextField(labelWithString: "")
+    private let subtitleField = NSTextField(labelWithString: "")
+    private var trailingField: NSTextField?
+    private let title: String, subtitle: String, highlight: String
+
+    /// F2: a search's matched text gets the design's marker background (yellow; on a selected,
+    /// focused row white over the accent).
+    private static func marked(_ text: String, query: String, font: NSFont, color: NSColor, emphasized: Bool) -> NSAttributedString {
+        let result = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
+        guard !query.isEmpty else { return result }
+        let markBackground = emphasized ? NSColor.white.withAlphaComponent(0.22) : WandColors.markBackground
+        let markText: NSColor = emphasized ? .white : WandColors.markText
+        let ns = text as NSString
+        var range = ns.range(of: query, options: [.caseInsensitive, .diacriticInsensitive])
+        while range.location != NSNotFound {
+            result.addAttributes([.backgroundColor: markBackground, .foregroundColor: markText,
+                                  .font: NSFont.systemFont(ofSize: font.pointSize, weight: .bold)], range: range)
+            let start = range.location + range.length
+            range = ns.range(of: query, options: [.caseInsensitive, .diacriticInsensitive], range: NSRange(location: start, length: ns.length - start))
+        }
+        return result
+    }
+
+    /// F3: on a selected row with focus (accent background) the secondary texts turn white.
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { render() }
+    }
+
+    private func render() {
+        let emphasized = backgroundStyle == .emphasized
+        titleField.attributedStringValue = Self.marked(title, query: highlight, font: .systemFont(ofSize: 13),
+                                                       color: emphasized ? .alternateSelectedControlTextColor : .labelColor, emphasized: emphasized)
+        subtitleField.attributedStringValue = Self.marked(subtitle, query: highlight, font: .systemFont(ofSize: 11),
+                                                          color: emphasized ? NSColor.white.withAlphaComponent(0.85) : WandColors.secondaryText,
+                                                          emphasized: emphasized)
+        trailingField?.textColor = emphasized ? NSColor.white.withAlphaComponent(0.85) : WandColors.secondaryText
+    }
+
+    init(cap: String, title: String, subtitle: String, trailing: String?, isCurrent: Bool, highlight: String = "") {
+        self.title = title
+        self.subtitle = subtitle
+        self.highlight = highlight
         super.init(frame: .zero)
         let capView = KeyCapView(cap, dashed: false)
-        let t = NSTextField(labelWithString: title)
-        t.font = .systemFont(ofSize: 13)
+        let t = titleField
         t.lineBreakMode = .byTruncatingTail
-        let s = NSTextField(labelWithString: subtitle)
-        s.font = .systemFont(ofSize: 11)
-        s.textColor = WandColors.secondaryText
+        let s = subtitleField
         s.lineBreakMode = .byTruncatingTail
+        render()
         let stack = NSStackView(views: subtitle.isEmpty ? [t] : [t, s])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -526,6 +555,7 @@ private final class PickerActionCell: NSTableCellView {
             let l = NSTextField(labelWithString: trailing)
             l.font = .systemFont(ofSize: 10.5)
             l.textColor = WandColors.secondaryText
+            trailingField = l
             tail = l
         } else if isCurrent {
             let check = NSImageView(image: NSImage(systemSymbolName: "checkmark", accessibilityDescription: tr("picker.current")) ?? NSImage())

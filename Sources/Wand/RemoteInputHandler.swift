@@ -59,20 +59,15 @@ class RemoteInputHandler {
 
     private func wirePipelineOutputs() {
         let cursor = cursorController
-        pipeline.bindingLookup = { [weak manager = menuBarManager] button in
-            let single = InputBinding(action: manager?.getMapping(for: button) ?? .none, storageKey: button,
-                                      mode: manager?.triggerMode(for: .button(button)) ?? .tap)
-            let doubleAction = manager?.getDoubleClickMapping(for: button) ?? .none
-            let double = doubleAction == .none
-                ? nil
-                : InputBinding(action: doubleAction, storageKey: MappingTarget.doubleClick(button).storageKey,
-                               mode: manager?.triggerMode(for: .doubleClick(button)) ?? .tap)
-            return (single, double)
+        // FEAT-02: one snapshot per press, for the app frontmost at that press. The device
+        // layer (D7) is reserved: no remote has its own overrides yet.
+        pipeline.bindingLookup = { [weak manager = menuBarManager] button, _ in
+            manager?.bindings(for: button) ?? (InputBinding(action: .none, storageKey: button), nil)
         }
         // FEAT-01: held (or repeated) from press to release.
         pipeline.onHoldBegin = { [weak manager = menuBarManager] binding, holder in
             rmTrace("🔘 hold begins: \(binding.storageKey) → \(binding.action.rawValue) (\(holder))")
-            manager?.beginHold(binding.action, storageKey: binding.storageKey, holder: holder)
+            manager?.beginHold(binding, holder: holder)
         }
         pipeline.onHoldEnd = { [weak manager = menuBarManager] holder in
             rmTrace("🔘 hold ends: \(holder)")
@@ -85,9 +80,8 @@ class RemoteInputHandler {
                 cursor.performClick()
                 return
             }
-            // storageKey is the MappingTarget.storageKey ("siri", "double:siri"), which is what
-            // execute needs to resolve the data-backed actions.
-            manager?.execute(binding.action, storageKey: binding.storageKey)
+            // The binding carries its item (action and data) from the press's snapshot.
+            manager?.execute(binding)
         }
         pipeline.onSelectDown = {
             cursor.isDragging = true

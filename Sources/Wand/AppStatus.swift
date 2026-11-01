@@ -209,6 +209,14 @@ enum WandColors {
     /// FEAT-01 "Hold" / "Repeat" tags: purple text (4.5:1 on the tint) on systemPurple at low opacity.
     static let holdText = dynamic(light: 0x8034B0, dark: 0xD9A6FF)
     static let holdFill = NSColor.systemPurple.withAlphaComponent(0.14)
+    /// The picker's search-match marker (design QA F2): yellow tint, dark text in light mode,
+    /// light yellow text in dark mode.
+    static let markBackground = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 1, green: 214 / 255, blue: 10 / 255, alpha: 0.28)
+            : NSColor(srgbRed: 1, green: 204 / 255, blue: 0, alpha: 0.35)
+    }
+    static let markText = dynamic(light: 0x1D1D1F, dark: 0xFFE27A)
 }
 
 /// The purple "Hold" / "Repeat" tag of the diagram, the list and the legend (FEAT-01).
