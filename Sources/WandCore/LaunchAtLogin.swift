@@ -77,27 +77,50 @@ public enum LaunchAtLoginMigration {
     }
 }
 
-/// Never two instances (FEAT-03 acceptance): a bundled Wand that finds another running copy
-/// with its bundle identifier hands over to it and quits. The oldest instance (lowest launch
-/// date, then pid) stays.
+/// Never two instances (FEAT-03 acceptance): a bundled Wand that finds an older running copy
+/// with its bundle identifier hands over to it and quits — but only once that copy has had a
+/// moment to finish quitting (R1: "Quit & Reopen" and update restarts start the new Wand while
+/// the old one is still listed as running; handing over to it then left no Wand at all).
 public enum SingleInstance {
     public struct Instance: Equatable {
         public let pid: Int32
+        /// Process start time (seconds since 1970).
         public let launchDate: Double
 
         public init(pid: Int32, launchDate: Double) {
             self.pid = pid
             self.launchDate = launchDate
         }
+
+        /// Started before `other` (pid breaks a tie).
+        public func isOlder(than other: Instance) -> Bool {
+            (launchDate, pid) < (other.launchDate, other.pid)
+        }
     }
 
-    /// The instance that should keep running, among `running` (which includes this one).
-    public static func survivor(_ running: [Instance]) -> Instance? {
-        running.min { ($0.launchDate, $0.pid) < ($1.launchDate, $1.pid) }
+    public enum Decision: Equatable {
+        /// No older instance (left): start normally.
+        case proceed
+        /// An older instance is still running after the wait: activate it and quit.
+        case handOver(to: Int32)
     }
 
-    public static func shouldQuit(me: Int32, running: [Instance]) -> Bool {
-        guard let survivor = survivor(running) else { return false }
-        return survivor.pid != me
+    public static let defaultTimeout: Double = 2
+    public static let defaultStep: Double = 0.1
+
+    /// `me` is this process (R2: always included, even when launched by running the binary
+    /// directly and so missing from the system's list); `others` lists the other live
+    /// instances each time it is called (terminated ones left out). While an older one is
+    /// listed, `wait(step)` is called (the App runs its run loop), for up to `timeout`.
+    public static func resolve(me: Instance, others: () -> [Instance], wait: (Double) -> Void,
+                               timeout: Double = defaultTimeout, step: Double = defaultStep) -> Decision {
+        var waited = 0.0
+        while true {
+            let older = others().filter { $0.pid != me.pid && $0.isOlder(than: me) }
+            guard let oldest = older.min(by: { $0.isOlder(than: $1) }) else { return .proceed }
+            if waited >= timeout { return .handOver(to: oldest.pid) }
+            wait(step)
+            waited += step
+        }
     }
 }
