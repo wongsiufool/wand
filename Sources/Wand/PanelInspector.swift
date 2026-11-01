@@ -132,7 +132,7 @@ final class PanelInspectorViewController: NSViewController {
         let title = label(tr(PanelKeyName.stringKey(for: key, outline: outline)), size: 17, weight: .semibold)
         title.setAccessibilityRole(.staticText)
         let subtitle = label(outline == .gen1 ? String(format: tr("inspector.profile.model"), tr("remote.name.a1513"), tr("inspector.profile.global"))
-                                              : tr("inspector.profile.global"), size: 11.5, color: .secondaryLabelColor)
+                                              : tr("inspector.profile.global"), size: 11.5, color: WandColors.secondaryText)
         let header = NSStackView(views: [title, subtitle])
         header.orientation = .vertical
         header.alignment = .leading
@@ -148,10 +148,12 @@ final class PanelInspectorViewController: NSViewController {
 
         let factory = MappingLayer.factoryAction(for: .button(key))
         let defaultText = label(String(format: tr("inspector.default"), factory == .none ? tr("mapping.none") : factory.displayTitle),
-                                size: 11.5, color: .secondaryLabelColor)
+                                size: 11.5, color: WandColors.secondaryText)
         let reset = NSButton(title: tr("inspector.resetKey"), target: self, action: #selector(resetKey))
         reset.bezelStyle = .rounded
         reset.controlSize = .small
+        // P10: nothing to reset when the key already has its defaults.
+        reset.isEnabled = !(manager.mapping(for: .button(key)) == factory && manager.mapping(for: .doubleClick(key)) == .none)
         let footer = NSStackView(views: [defaultText, NSView(), reset])
         footer.orientation = .horizontal
         footer.distribution = .fill
@@ -167,7 +169,7 @@ final class PanelInspectorViewController: NSViewController {
         inner.orientation = .vertical
         inner.alignment = .leading
         inner.spacing = 8
-        let title = label(tr(trigger == .single ? "trigger.single" : "trigger.double"), size: 11, weight: .semibold, color: .secondaryLabelColor)
+        let title = label(tr(trigger == .single ? "trigger.single" : "trigger.double"), size: 11, weight: .semibold, color: WandColors.secondaryText)
         inner.addArrangedSubview(title)
 
         let buttonTitle = pendingEditor[target].map { $0.displayTitle } ?? manager.panelTitle(target)
@@ -191,7 +193,7 @@ final class PanelInspectorViewController: NSViewController {
         } else {
             help = action == .none ? tr("inspector.help.doubleNone") : tr("inspector.help.double")
         }
-        let helpLabel = label(help, size: 11.5, color: .secondaryLabelColor)
+        let helpLabel = label(help, size: 11.5, color: WandColors.secondaryText)
         inner.addArrangedSubview(helpLabel)
         box.setContent(inner)
         return box
@@ -205,14 +207,33 @@ final class PanelInspectorViewController: NSViewController {
         guard let manager = manager, let key = key, !PanelKeyName.isLocked(key), let anchor = actionButtons[trigger] else { return }
         let target = trigger.target(key)
         let name = tr(PanelKeyName.stringKey(for: key, outline: outline)) + " · " + tr(trigger == .single ? "trigger.single" : "trigger.double")
-        let picker = ActionPickerController(targetTitle: name, current: manager.mapping(for: target)) { [weak self] action in
+        // F4: below the button when 360 fit, else above, else left; never over the toolbar.
+        let placement: PickerPlacement.Result
+        let anchorRect: NSRect
+        if let content = anchor.window?.contentView {
+            let inContent = anchor.convert(anchor.bounds, to: content)
+            let flipped = content.isFlipped ? inContent : NSRect(x: inContent.minX, y: content.bounds.height - inContent.maxY,
+                                                                   width: inContent.width, height: inContent.height)
+            let toolbarBottom = content.bounds.height - (anchor.window?.contentLayoutRect.height ?? content.bounds.height)
+            placement = PickerPlacement.place(button: flipped, toolbarBottom: max(toolbarBottom, 0), contentHeight: content.bounds.height)
+            anchorRect = anchor.bounds
+        } else {
+            placement = PickerPlacement.Result(direction: .left, height: PickerPlacement.maximumHeight)
+            anchorRect = anchor.bounds
+        }
+        let picker = ActionPickerController(targetTitle: name, current: manager.mapping(for: target),
+                                            height: max(placement.height, 200)) { [weak self] action in
             self?.popover?.close()
             self?.pick(action, for: target)
         }
         let popover = NSPopover()
         popover.contentViewController = picker
         popover.behavior = .transient
-        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minX)
+        // The anchor's own coordinates may be flipped: pick the edge that is visually below / above.
+        let below: NSRectEdge = anchor.isFlipped ? .maxY : .minY
+        let above: NSRectEdge = anchor.isFlipped ? .minY : .maxY
+        let edge: NSRectEdge = placement.direction == .below ? below : placement.direction == .above ? above : .minX
+        popover.show(relativeTo: anchorRect, of: anchor, preferredEdge: edge)
         self.popover = popover
     }
 
@@ -397,6 +418,7 @@ final class PanelInspectorViewController: NSViewController {
             text.textColor = .secondaryLabelColor
             text.setContentCompressionResistancePriority(.required, for: .horizontal)
             text.setContentHuggingPriority(.required, for: .horizontal)
+            popup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             let r = NSStackView(views: [text, popup])
             r.distribution = .fill
             r.spacing = 8
@@ -435,6 +457,7 @@ final class PanelInspectorViewController: NSViewController {
     private func addAppEditor(to stack: NSStackView, target: MappingTarget, manager: MenuBarManager) {
         let popup = NSPopUpButton()
         popup.controlSize = .small
+        popup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let fill: () -> Void = { [weak popup] in
             guard let popup = popup else { return }
             let selected = manager.appAction(for: target)
@@ -513,7 +536,9 @@ final class PanelInspectorViewController: NSViewController {
         let l = NSTextField(wrappingLabelWithString: text)
         l.font = .systemFont(ofSize: size, weight: weight)
         l.textColor = color
-        l.preferredMaxLayoutWidth = 240
+        // Wraps inside the fixed column (P2); never widens it.
+        l.preferredMaxLayoutWidth = 210
+        l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return l
     }
 

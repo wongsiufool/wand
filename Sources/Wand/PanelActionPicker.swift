@@ -44,6 +44,8 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
     private let targetTitle: String
     private let current: RemoteAction
     private let onPick: (RemoteAction) -> Void
+    /// Height from `PickerPlacement` (360…540); only the action list scrolls when it is short.
+    private let height: CGFloat
     private let search = NSSearchField()
     private let categories = NSTableView()
     private let actions = NSTableView()
@@ -51,10 +53,12 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
     private var rows: [Row] = []
     private var isSearching = false
 
-    init(targetTitle: String, current: RemoteAction, onPick: @escaping (RemoteAction) -> Void) {
+    init(targetTitle: String, current: RemoteAction, height: CGFloat = PickerPlacement.maximumHeight,
+         onPick: @escaping (RemoteAction) -> Void) {
         self.targetTitle = targetTitle
         self.current = current
         self.onPick = onPick
+        self.height = height
         super.init(nibName: nil, bundle: nil)
         if let home = ActionCatalog.Category.allCases.first(where: { $0 != .common && ActionCatalog.actions(in: $0).contains(current) }),
            !ActionCatalog.actions(in: .common).contains(current) {
@@ -65,13 +69,13 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     override func loadView() {
-        let root = PickerRootView(frame: NSRect(x: 0, y: 0, width: 420, height: 540))
+        let root = PickerRootView(frame: NSRect(x: 0, y: 0, width: 420, height: height))
         root.onCategoryShortcut = { [weak self] index in self?.jump(toCategory: index) }
 
         let header = NSTextField(labelWithAttributedString: {
-            let s = NSMutableAttributedString(string: tr("picker.for.prefix"), attributes: [.font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: NSColor.secondaryLabelColor])
+            let s = NSMutableAttributedString(string: tr("picker.for.prefix"), attributes: [.font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: WandColors.secondaryText])
             s.append(NSAttributedString(string: targetTitle, attributes: [.font: NSFont.systemFont(ofSize: 11.5, weight: .semibold), .foregroundColor: NSColor.labelColor]))
-            s.append(NSAttributedString(string: tr("picker.for.suffix"), attributes: [.font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: NSColor.secondaryLabelColor]))
+            s.append(NSAttributedString(string: tr("picker.for.suffix"), attributes: [.font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: WandColors.secondaryText]))
             return s
         }())
         header.lineBreakMode = .byTruncatingTail
@@ -93,7 +97,7 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
         let topSep = HairlineView(), midSep = HairlineView(), footSep = HairlineView()
         let footer = NSTextField(labelWithString: tr("picker.footer"))
         footer.font = .systemFont(ofSize: 10.5)
-        footer.textColor = .secondaryLabelColor
+        footer.textColor = WandColors.secondaryText
 
         for v in [header, search, topSep, catScroll, midSep, actScroll, footSep, footer] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
@@ -105,7 +109,7 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
         categoryWidth = catWidth
         NSLayoutConstraint.activate([
             root.widthAnchor.constraint(equalToConstant: 420),
-            root.heightAnchor.constraint(equalToConstant: 540),
+            root.heightAnchor.constraint(equalToConstant: height),
             header.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
             header.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
@@ -148,6 +152,16 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
     override func viewDidAppear() {
         super.viewDidAppear()
         view.window?.makeFirstResponder(search)
+        scrollToSelection()
+    }
+
+    /// F2: scroll only once the list has its real height. Scrolling at load time (zero height)
+    /// left the rows above the selected one out of view ("Common" showed only "None").
+    private func scrollToSelection() {
+        view.layoutSubtreeIfNeeded()
+        actions.enclosingScrollView?.contentView.scroll(to: .zero)
+        if actions.selectedRow >= 0 { actions.scrollRowToVisible(actions.selectedRow) }
+        actions.enclosingScrollView?.reflectScrolledClipView(actions.enclosingScrollView!.contentView)
     }
 
     private func configure(_ table: NSTableView, rowHeight: CGFloat, label: String) {
@@ -192,10 +206,8 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
         actions.reloadData()
         let selected = rows.firstIndex { if case .action(let a) = $0 { return isSearching || a == current } else { return false } }
             ?? rows.firstIndex { if case .action = $0 { return true } else { return false } }
-        if let row = selected {
-            actions.selectRowIndexes([row], byExtendingSelection: false)
-            actions.scrollRowToVisible(row)
-        }
+        if let row = selected { actions.selectRowIndexes([row], byExtendingSelection: false) }
+        if view.window != nil { scrollToSelection() }
     }
 
     private func jump(toCategory index: Int) {
@@ -204,14 +216,29 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
         search.stringValue = ""
         category = all[index]
         reloadRows()
+        view.window?.makeFirstResponder(search)
     }
 
+    /// F3: a click picks the category and hands the keyboard back to the search field, where
+    /// ↑↓ move in the action list (as the footer says).
     @objc private func categoryClicked() {
-        let row = categories.clickedRow >= 0 ? categories.clickedRow : categories.selectedRow
+        selectCategory(categories.clickedRow >= 0 ? categories.clickedRow : categories.selectedRow)
+        view.window?.makeFirstResponder(search)
+    }
+
+    private func selectCategory(_ row: Int) {
         let all = ActionCatalog.Category.allCases
-        guard all.indices.contains(row) else { return }
+        guard all.indices.contains(row), all[row] != category || isSearching else { return }
+        search.stringValue = ""
         category = all[row]
         reloadRows()
+    }
+
+    /// The category table's selection (however it changed: click, arrow keys, VoiceOver)
+    /// always drives the action list, so the two never disagree.
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        guard (notification.object as? NSTableView) === categories, categories.selectedRow >= 0 else { return }
+        selectCategory(categories.selectedRow)
     }
 
     /// A click on an action picks it (keyboard: ↑↓ then Return).
@@ -282,7 +309,7 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
         case .header(let c):
             let label = NSTextField(labelWithString: c.title)
             label.font = .systemFont(ofSize: 11, weight: .semibold)
-            label.textColor = .secondaryLabelColor
+            label.textColor = WandColors.secondaryText
             return label
         case .action(let a):
             return PickerActionCell(cap: ActionCatalog.cap(a), title: a.displayTitle, subtitle: a.useText,
@@ -304,13 +331,24 @@ final class HairlineView: NSView {
 private final class PickerRootView: NSView {
     var onCategoryShortcut: ((Int) -> Void)?
 
+    /// Number-row key codes of 1…8 (independent of the keyboard layout's characters).
+    private static let digitKeyCodes: [UInt16: Int] = [18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8]
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-           let digit = event.charactersIgnoringModifiers.flatMap(Int.init), (1...8).contains(digit) {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if event.type == .keyDown, mods == .command,
+           let digit = Self.digitKeyCodes[event.keyCode] ?? event.charactersIgnoringModifiers.flatMap(Int.init),
+           (1...8).contains(digit) {
             onCategoryShortcut?(digit - 1)
             return true
         }
         return super.performKeyEquivalent(with: event)
+    }
+
+    // F4: an opaque background under everything (the arrow keeps the system material).
+    override func draw(_ dirtyRect: NSRect) {
+        WandColors.pickerBackground.setFill()
+        dirtyRect.fill()
     }
 }
 
@@ -325,7 +363,7 @@ private final class PickerCategoryCell: NSTableCellView {
         t.font = .systemFont(ofSize: 12.5)
         let n = NSTextField(labelWithString: "\(count)")
         n.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
-        n.textColor = .secondaryLabelColor
+        n.textColor = WandColors.secondaryText
         for v in [g, t, n] { v.translatesAutoresizingMaskIntoConstraints = false; addSubview(v) }
         NSLayoutConstraint.activate([
             g.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
@@ -351,7 +389,7 @@ private final class PickerActionCell: NSTableCellView {
         t.lineBreakMode = .byTruncatingTail
         let s = NSTextField(labelWithString: subtitle)
         s.font = .systemFont(ofSize: 11)
-        s.textColor = .secondaryLabelColor
+        s.textColor = WandColors.secondaryText
         s.lineBreakMode = .byTruncatingTail
         let stack = NSStackView(views: subtitle.isEmpty ? [t] : [t, s])
         stack.orientation = .vertical
@@ -362,7 +400,7 @@ private final class PickerActionCell: NSTableCellView {
         if let trailing = trailing {
             let l = NSTextField(labelWithString: trailing)
             l.font = .systemFont(ofSize: 10.5)
-            l.textColor = .secondaryLabelColor
+            l.textColor = WandColors.secondaryText
             tail = l
         } else if isCurrent {
             let check = NSImageView(image: NSImage(systemSymbolName: "checkmark", accessibilityDescription: tr("picker.current")) ?? NSImage())

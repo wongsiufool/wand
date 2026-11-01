@@ -13,7 +13,7 @@ final class PanelLayoutTests: XCTestCase {
     func testDefaultWindowIsFullScale() {
         let layout = DiagramLayout(geometry: gen23, contentSize: CGSize(width: 664, height: 760))
         XCTAssertEqual(layout.scale, 1)
-        XCTAssertFalse(layout.isTooSmall)
+        XCTAssertFalse(layout.overflows)
         XCTAssertEqual(layout.remoteFrame.minY, 116, "toolbar 52 + 64")
         XCTAssertEqual(layout.remoteFrame.height, 520)
     }
@@ -32,10 +32,32 @@ final class PanelLayoutTests: XCTestCase {
                        (560 - 144) / 470, accuracy: 1e-9)
     }
 
-    func testScaleIsClampedAndTooSmallIsReported() {
+    func testScaleIsClamped() {
         let tiny = DiagramLayout(geometry: gen23, contentSize: CGSize(width: 580, height: 580))
         XCTAssertEqual(tiny.scale, 0.72)
-        XCTAssertTrue(tiny.isTooSmall, "(580 − 496) / 136 = 0.62 < 0.72")
+    }
+
+    /// v2.3 P4: the hint follows the laid-out bounds, not s.
+    func testOverflowIsJudgedOnTheActualBounds() {
+        // Minimum window (content 580 × 580): s = 0.72, everything still fits.
+        let fits = DiagramLayout(geometry: gen23, contentSize: CGSize(width: 580, height: 580))
+        XCTAssertEqual(fits.scale, 0.72)
+        XCTAssertFalse(fits.overflows)
+        XCTAssertFalse(DiagramLayout(geometry: gen23, contentSize: CGSize(width: 664, height: 760)).overflows)
+        // Narrower than the label columns need: clipped.
+        XCTAssertTrue(DiagramLayout(geometry: gen23, contentSize: CGSize(width: 480, height: 760)).overflows)
+        // Too short: the remote runs into the legend.
+        XCTAssertTrue(DiagramLayout(geometry: gen23, contentSize: CGSize(width: 700, height: 420)).overflows)
+    }
+
+    /// v2.3 P5: a second legend line reserves 18 more and s is recomputed.
+    func testSecondLegendLineReservesHeight() {
+        let one = DiagramLayout(geometry: gen23, contentSize: CGSize(width: 700, height: 620))
+        let two = DiagramLayout(geometry: gen23, contentSize: CGSize(width: 700, height: 620), legendLines: 2)
+        XCTAssertEqual(two.scale, (620 - 144 - 18) / 520, accuracy: 1e-9)
+        XCTAssertLessThan(two.scale, one.scale)
+        XCTAssertEqual(two.legendFrame.height, 36)
+        XCTAssertLessThanOrEqual(two.remoteFrame.maxY, two.legendFrame.minY)
     }
 
     /// The remote never runs into the legend (bottom 48) or above the context row (top 96).
@@ -43,7 +65,7 @@ final class PanelLayoutTests: XCTestCase {
         for height in stride(from: CGFloat(580), through: 900, by: 20) {
             let layout = DiagramLayout(geometry: gen23, contentSize: CGSize(width: 700, height: height))
             XCTAssertGreaterThanOrEqual(layout.remoteFrame.minY, 96, "\(height)")
-            if !layout.isTooSmall {
+            if !layout.overflows {
                 XCTAssertLessThanOrEqual(layout.remoteFrame.maxY, height - 48 + 0.5, "\(height)")
             }
         }
@@ -272,5 +294,71 @@ final class RemoteNamingTests: XCTestCase {
     func testSameModelGetsANumber() {
         let ordinals = RemoteNaming.ordinals([(DeviceID("a"), .a2540), (DeviceID("b"), .a1513), (DeviceID("c"), .a2540), (DeviceID("d"), .a2540)])
         XCTAssertEqual(ordinals, [DeviceID("c"): 2, DeviceID("d"): 3])
+    }
+}
+
+/// v2.3 F4: picker direction and height.
+final class PickerPlacementTests: XCTestCase {
+    /// Acceptance: in a 1180 × 760 window the click row's picker opens below at full 540.
+    func testClickRowInTheDefaultWindowOpensBelowAtFullHeight() {
+        // The click action button: toolbar 52 + inspector header and group title ≈ 156…188.
+        let r = PickerPlacement.place(button: CGRect(x: 900, y: 156, width: 234, height: 32), toolbarBottom: 52, contentHeight: 760)
+        XCTAssertEqual(r, .init(direction: .below, height: 540))
+    }
+
+    func testBelowShrinksDownTo360ThenGoesAbove() {
+        XCTAssertEqual(PickerPlacement.place(button: CGRect(x: 0, y: 300, width: 10, height: 32), toolbarBottom: 52, contentHeight: 760),
+                       .init(direction: .below, height: 760 - 332 - 12))
+        XCTAssertEqual(PickerPlacement.place(button: CGRect(x: 0, y: 500, width: 10, height: 32), toolbarBottom: 52, contentHeight: 760),
+                       .init(direction: .above, height: 500 - 52 - 12))
+    }
+
+    func testNeitherWayGoesLeft() {
+        let r = PickerPlacement.place(button: CGRect(x: 0, y: 300, width: 10, height: 32), toolbarBottom: 52, contentHeight: 580)
+        XCTAssertEqual(r.direction, .left)
+        XCTAssertEqual(r.height, 580 - 64)
+        XCTAssertLessThanOrEqual(PickerPlacement.place(button: CGRect(x: 0, y: 400, width: 10, height: 32), toolbarBottom: 52,
+                                                       contentHeight: 2000).height, 540)
+    }
+}
+
+
+/// Design QA P3: the pointer icon reaches the remote that drives the cursor.
+final class PanelRemoteRowTests: XCTestCase {
+    private func roster(_ ids: [(String, AppleRemoteModel, Bool)]) -> [RemoteRoster.Entry] {
+        var r = RemoteRoster()
+        r.update(connected: ids.filter(\.2).map { (id: DeviceID($0.0), model: $0.1) }, primary: nil, now: 10)
+        return r.rows
+    }
+
+    func testCursorIconOnTheDrivingRemoteWithTwoConnected() {
+        let entries = roster([("a", .a2540, true), ("b", .a1513, true)])
+        let rows = PanelRemoteRow.rows(entries: entries, lastPress: [DeviceID("b"): 9], now: 10,
+                                       cursorDevice: DeviceID("a"), shown: DeviceID("b"))
+        XCTAssertEqual(rows.first { $0.id == DeviceID("a") }?.drivesCursor, true)
+        XCTAssertEqual(rows.first { $0.id == DeviceID("b") }?.drivesCursor, false)
+        XCTAssertEqual(rows.first { $0.id == DeviceID("b") }?.justUsed, true)
+        XCTAssertEqual(rows.first { $0.id == DeviceID("b") }?.isShown, true)
+    }
+
+    func testNoCursorIconWithOneRemote() {
+        let rows = PanelRemoteRow.rows(entries: roster([("a", .a2540, true)]), lastPress: [:], now: 10,
+                                       cursorDevice: DeviceID("a"), shown: nil)
+        XCTAssertEqual(rows.first?.drivesCursor, false)
+    }
+
+    /// The end-to-end mapping: a digitizer LocationID (the MT deviceID) to its remote.
+    func testDigitizerLocationReachesTheRow() {
+        let registry = DeviceRegistry(strategy: .default)
+        let g = registry.start()
+        _ = registry.interfaceAdded(DeviceInterfaceInfo(interfaceID: 1, vendorID: 0x4C, productID: 0x026D, locationID: 0xA8,
+                                                        serialNumber: "x", primaryUsagePage: 0x0D, primaryUsage: 1), generation: g)
+        _ = registry.interfaceAdded(DeviceInterfaceInfo(interfaceID: 2, vendorID: 0x4C, productID: 0x0266, locationID: 0xB8,
+                                                        serialNumber: "y", primaryUsagePage: 0x0D, primaryUsage: 1), generation: g)
+        let cursor = registry.device(ofDigitizerLocation: 0xB8)
+        var r = RemoteRoster()
+        r.update(connected: registry.devices.map { (id: $0.id, model: $0.model) }, primary: nil, now: 1)
+        let rows = PanelRemoteRow.rows(entries: r.rows, lastPress: [:], now: 1, cursorDevice: cursor, shown: nil)
+        XCTAssertEqual(rows.filter(\.drivesCursor).map(\.model), [.a1513])
     }
 }

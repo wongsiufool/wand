@@ -336,3 +336,31 @@ public enum RemoteNaming {
         return result
     }
 }
+
+/// The sidebar's remote rows (design ①, ⑧): who is connected, who was just used, which one
+/// drives the pointer (with ≥ 2 connected) and which one the diagram shows.
+public struct PanelRemoteRow: Equatable {
+    public let id: DeviceID
+    public let model: AppleRemoteModel
+    public let isConnected: Bool
+    /// Pressed within the last 3 s ("Just used").
+    public let justUsed: Bool
+    public let drivesCursor: Bool
+    public let isShown: Bool
+
+    public static let justUsedSeconds: Double = 3
+
+    /// `entries` in the roster's order; `cursorDevice` is the remote whose digitizer the
+    /// trackpad follows (TouchHandler's MultitouchSupport device, mapped by LocationID).
+    public static func rows(entries: [RemoteRoster.Entry], lastPress: [DeviceID: Double], now: Double,
+                            cursorDevice: DeviceID?, shown: DeviceID?) -> [PanelRemoteRow] {
+        let multi = entries.filter(\.isConnected).count >= 2
+        return entries.map { entry in
+            let pressed = lastPress[entry.id].map { now - $0 < justUsedSeconds } ?? false
+            return PanelRemoteRow(id: entry.id, model: entry.model, isConnected: entry.isConnected,
+                                  justUsed: pressed && entry.isConnected,
+                                  drivesCursor: multi && entry.isConnected && cursorDevice == entry.id,
+                                  isShown: shown == entry.id)
+        }
+    }
+}

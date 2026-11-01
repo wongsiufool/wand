@@ -125,7 +125,7 @@ final class PanelListView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         let field = NSTextField(labelWithString: text)
         field.lineBreakMode = .byTruncatingTail
         field.font = .systemFont(ofSize: 12.5, weight: id == "key" ? .medium : .regular)
-        field.textColor = (id == "profile" || (id != "key" && text == "—") || (id == "single" && label.isEmpty)) ? .secondaryLabelColor : .labelColor
+        field.textColor = (id == "profile" || (id != "key" && text == "—") || (id == "single" && label.isEmpty)) ? WandColors.secondaryText : .labelColor
         let cell = NSTableCellView()
         field.translatesAutoresizingMaskIntoConstraints = false
         cell.addSubview(field)
@@ -138,6 +138,12 @@ final class PanelListView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         return cell
     }
 
+    /// P1: the selected row always shows (accent when the list has focus, a soft accent when
+    /// the selection came from the diagram), never mistaken for a zebra stripe.
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        ListRowView()
+    }
+
     func tableViewSelectionDidChange(_ notification: Notification) {
         let row = table.selectedRow
         guard keys.indices.contains(row), keys[row] != selectedKey else { return }
@@ -145,6 +151,18 @@ final class PanelListView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     }
 
     func focus() { window?.makeFirstResponder(table) }
+}
+
+private final class ListRowView: NSTableRowView {
+    override func drawSelection(in dirtyRect: NSRect) {
+        let rect = bounds.insetBy(dx: 4, dy: 1)
+        (isEmphasized ? NSColor.controlAccentColor : NSColor.controlAccentColor.withAlphaComponent(0.18)).setFill()
+        NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
+    }
+
+    override var interiorBackgroundStyle: NSView.BackgroundStyle {
+        isSelected && isEmphasized ? .emphasized : .normal
+    }
 }
 
 private final class ListTableView: NSTableView {
