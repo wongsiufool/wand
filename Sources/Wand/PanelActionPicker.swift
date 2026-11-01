@@ -43,7 +43,16 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
 
     private let targetTitle: String
     private let current: RemoteAction
-    private let onPick: (RemoteAction) -> Void
+    /// The action and the trigger mode chosen in the footer (FEAT-01, design ② v2.4).
+    private let onPick: (RemoteAction, TriggerMode) -> Void
+    /// The footer's trigger mode: starts as the target's (the inspector's value), applied with
+    /// the pick; a voice search switches it to Hold until the search changes again.
+    private var mode: TriggerMode
+    private let initialMode: TriggerMode
+    private var modeAutoSwitched = false
+    private let modeControl = NSSegmentedControl()
+    private let modeHelp = NSTextField(labelWithString: "")
+    private let voiceTip = PanelTipView()
     /// Height from `PickerPlacement` (360…540); only the action list scrolls when it is short.
     private let height: CGFloat
     private let search = NSSearchField()
@@ -53,10 +62,12 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
     private var rows: [Row] = []
     private var isSearching = false
 
-    init(targetTitle: String, current: RemoteAction, height: CGFloat = PickerPlacement.maximumHeight,
-         onPick: @escaping (RemoteAction) -> Void) {
+    init(targetTitle: String, current: RemoteAction, mode: TriggerMode = .tap, height: CGFloat = PickerPlacement.maximumHeight,
+         onPick: @escaping (RemoteAction, TriggerMode) -> Void) {
         self.targetTitle = targetTitle
         self.current = current
+        self.mode = mode
+        self.initialMode = mode
         self.onPick = onPick
         self.height = height
         super.init(nibName: nil, bundle: nil)
@@ -98,8 +109,32 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
         let footer = NSTextField(labelWithString: tr("picker.footer"))
         footer.font = .systemFont(ofSize: 10.5)
         footer.textColor = WandColors.secondaryText
+        footer.lineBreakMode = .byTruncatingTail
+        footer.toolTip = tr("picker.footer.full")
+        footer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        for v in [header, search, topSep, catScroll, midSep, actScroll, footSep, footer] as [NSView] {
+        // Footer: trigger mode, bound to the inspector's control (FEAT-01).
+        let modeLabel = NSTextField(labelWithString: tr("inspector.mode.a11y"))
+        modeLabel.font = .systemFont(ofSize: 12)
+        modeLabel.textColor = WandColors.secondaryText
+        modeControl.segmentCount = 2
+        modeControl.setLabel(tr("mode.tap"), forSegment: 0)
+        modeControl.setLabel(tr("mode.hold"), forSegment: 1)
+        modeControl.trackingMode = .selectOne
+        modeControl.controlSize = .small
+        modeControl.target = self
+        modeControl.action = #selector(modeChanged)
+        modeControl.setAccessibilityLabel(tr("inspector.mode.a11y"))
+        modeHelp.font = .systemFont(ofSize: 11)
+        modeHelp.textColor = WandColors.secondaryText
+        modeHelp.lineBreakMode = .byTruncatingTail
+        let modeRow = NSStackView(views: [modeLabel, modeControl, NSView(), footer])
+        modeRow.orientation = .horizontal
+        modeRow.spacing = 10
+        voiceTip.text = tr("picker.voiceTip")
+        voiceTip.isHidden = true
+
+        for v in [header, search, topSep, catScroll, midSep, actScroll, voiceTip, footSep, modeRow, modeHelp] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
@@ -133,11 +168,19 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
             actScroll.leadingAnchor.constraint(equalTo: midSep.trailingAnchor),
             actScroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             actScroll.bottomAnchor.constraint(equalTo: footSep.topAnchor),
+            // The voice tip sits over the bottom of the (search) results, never pushing the footer.
+            voiceTip.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
+            voiceTip.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
+            voiceTip.bottomAnchor.constraint(equalTo: footSep.topAnchor, constant: -8),
             footSep.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             footSep.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            footSep.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -10),
-            footer.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            footer.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12),
+            footSep.bottomAnchor.constraint(equalTo: modeRow.topAnchor, constant: -10),
+            modeRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
+            modeRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
+            modeHelp.topAnchor.constraint(equalTo: modeRow.bottomAnchor, constant: 6),
+            modeHelp.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
+            modeHelp.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -14),
+            modeHelp.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12),
         ])
         // The required 420 × 540 above sizes the popover (preferredContentSize would replace
         // them with priority-501 constraints that the tables can squeeze).
@@ -242,6 +285,45 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
             ?? rows.firstIndex { if case .action = $0 { return true } else { return false } }
         if let row = selected { actions.selectRowIndexes([row], byExtendingSelection: false) }
         if view.window != nil { scrollToSelection() }
+        applyVoiceSearch(query)
+        updateModeFooter()
+    }
+
+    // MARK: Trigger mode footer
+
+    /// A voice search switches the footer to Hold and says so; leaving it puts back the mode
+    /// the user had (unless they changed it meanwhile).
+    private func applyVoiceSearch(_ query: String) {
+        let voice = isSearching && ActionHold.isVoiceQuery(query)
+        if voice, mode == .tap, !modeAutoSwitched {
+            mode = .hold
+            modeAutoSwitched = true
+        } else if !voice, modeAutoSwitched {
+            mode = initialMode
+            modeAutoSwitched = false
+        }
+        voiceTip.isHidden = !(voice && modeAutoSwitched)
+    }
+
+    /// The footer follows the highlighted action: Hold off for actions that cannot be held,
+    /// everything off for "Not set".
+    private func updateModeFooter() {
+        let action = highlightedAction ?? current
+        let capability = ActionHold.capability(action)
+        modeControl.isEnabled = action != .none
+        modeControl.setEnabled(capability != .none, forSegment: 1)
+        let effective = ActionHold.effectiveMode(mode, for: action)
+        modeControl.selectedSegment = effective == .hold ? 1 : 0
+        modeHelp.stringValue = effective == .hold
+            ? tr(capability == .repeating ? "picker.modeHelp.repeat" : "picker.modeHelp.hold")
+            : tr("picker.modeHelp.tap")
+    }
+
+    @objc private func modeChanged() {
+        mode = modeControl.selectedSegment == 1 ? .hold : .tap
+        modeAutoSwitched = false
+        voiceTip.isHidden = true
+        updateModeFooter()
     }
 
     private func jump(toCategory index: Int) {
@@ -271,7 +353,10 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
     /// The category table's selection (however it changed: click, arrow keys, VoiceOver)
     /// always drives the action list, so the two never disagree.
     func tableViewSelectionDidChange(_ notification: Notification) {
-        guard (notification.object as? NSTableView) === categories, categories.selectedRow >= 0 else { return }
+        if (notification.object as? NSTableView) === actions { updateModeFooter() }
+        // While searching the category column is hidden; reloadRows re-selecting its row must
+        // not end the search.
+        guard (notification.object as? NSTableView) === categories, categories.selectedRow >= 0, !isSearching else { return }
         selectCategory(categories.selectedRow)
     }
 
@@ -283,7 +368,7 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
     private func pickSelected() {
         let row = actions.selectedRow
         guard rows.indices.contains(row), case .action(let action) = rows[row] else { return }
-        onPick(action)
+        onPick(action, mode)
     }
 
     private func moveSelection(by delta: Int) {
@@ -294,6 +379,7 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
         guard rows.indices.contains(row) else { return }
         actions.selectRowIndexes([row], byExtendingSelection: false)
         actions.scrollRowToVisible(row)
+        updateModeFooter()
     }
 
     // MARK: Search field
@@ -469,4 +555,48 @@ private final class PickerActionCell: NSTableCellView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+}
+
+/// The picker's info tip (design ②: info icon in accent text, secondary text on a soft accent).
+final class PanelTipView: NSView {
+    private let label = NSTextField(wrappingLabelWithString: "")
+    var text: String {
+        get { label.stringValue }
+        set { label.stringValue = newValue; setAccessibilityLabel(newValue) }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        let icon = NSImageView()
+        if #available(macOS 11.0, *) {
+            icon.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)
+        }
+        icon.contentTintColor = WandColors.accentText
+        label.font = .systemFont(ofSize: 11.5)
+        label.textColor = WandColors.secondaryText
+        label.preferredMaxLayoutWidth = 360
+        for v in [icon, label] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            icon.topAnchor.constraint(equalTo: topAnchor, constant: 11),
+            icon.widthAnchor.constraint(equalToConstant: 14),
+            icon.heightAnchor.constraint(equalToConstant: 14),
+            label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+        ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.controlAccentColor.withAlphaComponent(0.08).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+    }
 }

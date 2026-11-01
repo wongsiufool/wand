@@ -21,6 +21,17 @@ extension LearnedShortcut {
 
 /// Localized menu/panel title; the case set and persistence live in WandCore.
 extension RemoteAction {
+    var isModifierKey: Bool {
+        switch self {
+        case .leftCtrl, .rightCtrl, .leftCmd, .rightCmd, .leftOpt, .rightOpt, .leftShift, .rightShift: return true
+        default: return false
+        }
+    }
+
+    /// The panel's short form (design QA D5): modifiers as symbols ("右 ⌘"); the picker keeps
+    /// `displayTitle` ("右 Cmd").
+    var panelTitle: String { isModifierKey ? tr("action.short.\(rawValue)") : displayTitle }
+
     var displayTitle: String {
         switch self {
         case .enter: return "Enter"

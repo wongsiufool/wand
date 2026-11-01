@@ -21,7 +21,9 @@ extension MenuBarManager {
     /// Title of what a trigger is bound to ("Not set" for none).
     func panelTitle(_ target: MappingTarget) -> String {
         let action = mapping(for: target)
-        return action == .none ? tr("mapping.none") : displayTitle(for: action, target: target)
+        if action == .none { return tr("mapping.none") }
+        // D5: modifiers read as symbols in the diagram, the list and the inspector ("右 ⌘").
+        return action.isModifierKey ? action.panelTitle : displayTitle(for: action, target: target)
     }
 
     /// What a key's label in the diagram and the list shows.
@@ -151,7 +153,11 @@ final class PanelInspectorViewController: NSViewController {
         stack.addArrangedSubview(group(.double, key: key, manager: manager))
 
         let factory = MappingLayer.factoryAction(for: .button(key))
-        let defaultText = label(String(format: tr("inspector.default"), factory == .none ? tr("mapping.none") : factory.displayTitle),
+        let factoryTitle = factory == .none ? tr("mapping.none") : factory.panelTitle
+        // D3: when only the trigger mode differs from the default, say which mode the default is.
+        let onlyModeDiffers = manager.mapping(for: .button(key)) == factory && manager.effectiveMode(for: .button(key)) == .hold
+        let defaultText = label(onlyModeDiffers ? String(format: tr("inspector.default.mode"), factoryTitle, tr("mode.tap"))
+                                                : String(format: tr("inspector.default"), factoryTitle),
                                 size: 11.5, color: WandColors.secondaryText)
         let reset = NSButton(title: tr("inspector.resetKey"), target: self, action: #selector(resetKey))
         reset.bezelStyle = .rounded
@@ -195,7 +201,10 @@ final class PanelInspectorViewController: NSViewController {
         modeControl.tag = trigger == .single ? 0 : 1
         modeControl.selectedSegment = ActionHold.effectiveMode(mode, for: action) == .hold ? 1 : 0
         modeControl.setAccessibilityLabel(tr("inspector.mode.a11y"))
-        if capability == .none {
+        if action == .none {
+            // D4: nothing to trigger yet.
+            modeControl.isEnabled = false
+        } else if capability == .none {
             // Text and app actions cannot be held: only the Hold segment is off.
             modeControl.setEnabled(false, forSegment: 1)
             modeControl.setToolTip(tr("inspector.mode.unavailable"), forSegment: 1)
@@ -261,9 +270,11 @@ final class PanelInspectorViewController: NSViewController {
         } else {
             placement = PickerPlacement.Result(direction: .left, height: PickerPlacement.maximumHeight)
         }
-        let picker = ActionPickerController(targetTitle: name, current: manager.mapping(for: target),
-                                            height: max(placement.height, 200)) { [weak self] action in
+        let picker = ActionPickerController(targetTitle: name, current: manager.mapping(for: target), mode: manager.triggerMode(for: target),
+                                            height: max(placement.height, 200)) { [weak self] action, mode in
             self?.popover?.close()
+            // The footer's mode is the inspector's: it lands with the action (FEAT-01, D1).
+            if action != .none, manager.triggerMode(for: target) != mode { manager.setTriggerMode(mode, for: target) }
             self?.pick(action, for: target)
         }
         let popover = NSPopover()
@@ -360,7 +371,7 @@ final class PanelInspectorViewController: NSViewController {
         if manager.mapping(for: target) == .learnedShortcut,
            ActionHold.suggestsHold(learnedKeyCode: manager.learnedShortcut(for: target)?.keyCode, mode: manager.triggerMode(for: target)) {
             // Design ⑩ "单修饰键提示": an info bar under the result.
-            let hint = label(tr("learn.suggestHold"), size: 11.5, color: .secondaryLabelColor)
+            let hint = label(tr("learn.suggestHold"), size: 11.5, color: WandColors.secondaryText)
             hint.preferredMaxLayoutWidth = 170
             let switchButton = linkButton(tr("learn.suggestHold.action"), action: #selector(switchLearnedToHold(_:)))
             if case .doubleClick = target { switchButton.tag = 1 }

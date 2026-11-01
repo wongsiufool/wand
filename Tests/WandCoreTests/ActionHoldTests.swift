@@ -45,6 +45,15 @@ final class ActionHoldTests: XCTestCase {
         XCTAssertFalse(ActionHold.suggestsHold(learnedKeyCode: nil, mode: .tap))
     }
 
+    func testVoiceQueries() {
+        for q in ["语音", "语", "听写", "voice", "Voi", "dictation", " dict ", "第三方语音"] {
+            XCTAssertTrue(ActionHold.isVoiceQuery(q), q)
+        }
+        for q in ["", "v", "enter", "cmd", "音乐"] {
+            XCTAssertFalse(ActionHold.isVoiceQuery(q), q)
+        }
+    }
+
     // MARK: Keys a hold presses
 
     func testHoldKeysFollowTheTapCommand() {

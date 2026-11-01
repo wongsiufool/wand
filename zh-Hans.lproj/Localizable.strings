@@ -271,7 +271,7 @@
 "picker.categories.a11y" = "分类";
 "picker.actions.a11y" = "动作";
 "picker.current" = "当前";
-"picker.footer" = "↩ 选择 · ↑↓ 移动 · esc 关闭 · ⌘1–8 分类";
+"picker.footer" = "↩ 选择 · ↑↓ 移动 · esc 关闭";
 "picker.category.common" = "常用";
 "picker.category.functionKeys" = "功能键";
 "picker.category.navigation" = "方向与翻页";
@@ -403,3 +403,17 @@
 "settings.repeat" = "按住连发";
 "settings.repeat.detail" = "「连发」的重复前延迟与速率跟随系统键盘设置。";
 "settings.repeat.button" = "键盘设置…";
+"picker.footer.full" = "↩ 选择 · ↑↓ 移动 · esc 关闭 · ⌘1–8 分类";
+"picker.voiceTip" = "语音输入一般用「按住」：按下遥控器键开始听写，松开结束。已为你切到「按住」。";
+"picker.modeHelp.tap" = "点按：按一下遥控器键，发送一次目标键。";
+"picker.modeHelp.hold" = "按住：遥控器键按下期间保持目标键按下，松开即释放。";
+"picker.modeHelp.repeat" = "按住：按下时执行一次，按住不放则按系统键盘设置连发。";
+"inspector.default.mode" = "默认：%1$@ · %2$@";
+"action.short.leftCtrl" = "左 ⌃";
+"action.short.rightCtrl" = "右 ⌃";
+"action.short.leftCmd" = "左 ⌘";
+"action.short.rightCmd" = "右 ⌘";
+"action.short.leftOpt" = "左 ⌥";
+"action.short.rightOpt" = "右 ⌥";
+"action.short.leftShift" = "左 ⇧";
+"action.short.rightShift" = "右 ⇧";
