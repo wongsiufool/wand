@@ -42,8 +42,8 @@ Wand is a macOS menu bar app that works with the Siri Remote you already own. It
 
 **System**
 - **Launch at Login** from the menu (macOS 11 and later; Wand must be in Applications)
-- **Setup checklist** on first launch and from **Pairing & Setup…**: permissions, button / touch / battery checks for the remote, and a pairing guide
-- **Several remotes** at once: each is recognised on its own and listed with its battery level. Only one touch surface moves the pointer at a time; the panel marks which one
+- **Setup checklist** on first launch and from **Pairing & Setup…**: permissions, button / touch / battery (where the remote reports it) checks for the remote, and a pairing guide
+- **Several remotes** at once: each is recognised on its own and listed. Only one touch surface moves the pointer at a time; the panel marks which one
 - While Wand runs, the remote's media keys don't also reach macOS, Bluetooth volume changes from the remote are undone (unless the volume buttons control the Mac), and the system's Remote Control daemon is paused so Play doesn't open Music. Your keyboard's media keys, Magic Trackpad and mouse are not affected
 - Only one Wand runs at a time; if a permission is revoked, the menu bar icon shows an orange dot
 

@@ -162,12 +162,12 @@ hdiutil create \
 # 4. Devtest: sign the DMG. Release: sign it, notarize, staple, and require Gatekeeper to accept it.
 if [ "$MODE" = "devtest" ]; then
     echo "Signing ${DMG_NAME}..."
-    codesign --timestamp=none --sign "$SIGN_IDENTITY" "$DMG"
+    codesign --timestamp=none --identifier com.wand.app.dmg --sign "$SIGN_IDENTITY" "$DMG"
     codesign --verify --strict "$DMG" || fail "DMG signature does not verify"
 fi
 if [ "$MODE" = "release" ]; then
     echo "Signing ${DMG_NAME}..."
-    codesign --timestamp --sign "$SIGN_IDENTITY" "$DMG"
+    codesign --timestamp --identifier com.wand.app.dmg --sign "$SIGN_IDENTITY" "$DMG"
     codesign --verify --strict "$DMG" || fail "DMG signature does not verify"
 
     echo "Submitting to Apple notary service (typically 1-5 minutes)..."
