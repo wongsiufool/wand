@@ -199,9 +199,8 @@ final class OnboardingContentView: NSView {
         later.isHidden = !buttons.showsLater
         start.title = tr(buttons.primary == .getStarted ? "onboarding.start" : "onboarding.menu.done")
         start.isEnabled = buttons.primaryEnabled
-        let hint = tr("onboarding.returnHint")
-        let separator = hint.unicodeScalars.first.map { $0.isASCII } == true ? " " : ""
-        note.stringValue = tr("onboarding.firstKeyIgnored") + (buttons.showsReturnHint ? separator + hint : "")
+        // The return hint gets its own line, so "Pairing & Setup…" is never split across lines.
+        note.stringValue = tr("onboarding.firstKeyIgnored") + (buttons.showsReturnHint ? "\n" + tr("onboarding.returnHint") : "")
         rowsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let rows: [(String, String, OnboardingChecklist.Row)] = [
             (tr("onboarding.ax.title"), tr("onboarding.ax.detail"), checklist.accessibility),
