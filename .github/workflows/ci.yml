@@ -9,6 +9,10 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # CFBundleVersion is the commit count (scripts/version.sh): a shallow clone would
+          # number the bundle 1.
+          fetch-depth: 0
 
       - name: Toolchain versions
         run: |
@@ -16,13 +20,45 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Build universal binary (arm64 + x86_64)
+      - name: Build universal binaries (arm64 + x86_64)
         run: ./build.sh
 
-      - name: Show binary architectures and linked frameworks
+      - name: Check the binaries build.sh produced
         run: |
-          lipo -archs Wand
-          otool -L Wand | grep -i MultitouchSupport
+          set -euo pipefail
+          # build.sh copies both products to the repository root (WAND_OUTPUT / WAND_HELPER_OUTPUT defaults).
+          for bin in Wand WandLoginHelper; do
+            if [ ! -f "$bin" ]; then
+              echo "::error::$bin not found where build.sh puts it"
+              exit 1
+            fi
+            archs="$(lipo -archs "$bin")"
+            echo "$bin: $archs"
+            for arch in arm64 x86_64; do
+              if [[ " $archs " != *" $arch "* ]]; then
+                echo "::error::$bin is missing the $arch slice (has: $archs)"
+                exit 1
+              fi
+            done
+          done
+          # MultitouchSupport is loaded with dlopen / dlsym at run time and must never be linked.
+          if otool -L Wand | grep -qi MultitouchSupport; then
+            echo "::error::Wand links MultitouchSupport; it must be loaded at run time"
+            exit 1
+          fi
+
+      - name: Assemble Wand.app (ad-hoc signed)
+        run: |
+          set -euo pipefail
+          ./create_app_bundle.sh
+          helper="Wand.app/Contents/Library/LoginItems/WandLoginHelper.app/Contents/MacOS/WandLoginHelper"
+          test -f "$helper" || { echo "::error::login-item helper missing from the bundle"; exit 1; }
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Wand.app/Contents/Info.plist)"
+          if [ "$version" != "$(tr -d '[:space:]' < VERSION)" ]; then
+            echo "::error::bundle version $version does not match VERSION"
+            exit 1
+          fi
+          codesign --verify --strict --deep Wand.app
 
       - name: Unit tests
         run: swift test
