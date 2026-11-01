@@ -318,7 +318,7 @@ public struct OnboardingFooterButtons: Equatable {
     public let showsLater: Bool
     public let primary: Primary
     public let primaryEnabled: Bool
-    /// The "come back from Pairing & Setup…" sentence after the first-press note.
+    /// The "come back from Pairing & Setup…" note under the checklist.
     public let showsReturnHint: Bool
 
     public init(showsLater: Bool, primary: Primary, primaryEnabled: Bool, showsReturnHint: Bool) {

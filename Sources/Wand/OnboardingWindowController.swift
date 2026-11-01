@@ -105,6 +105,7 @@ final class OnboardingContentView: NSView {
     private var later: NSButton!
     private var start: NSButton!
     private var note: NSTextField!
+    private let noteIcon = NSImageView()
 
     override var isFlipped: Bool { true }
 
@@ -123,11 +124,10 @@ final class OnboardingContentView: NSView {
         rowsStack.translatesAutoresizingMaskIntoConstraints = false
         group.addSubview(rowsStack)
 
-        let noteIcon = NSImageView()
         noteIcon.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)
         noteIcon.contentTintColor = .secondaryLabelColor
         noteIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
-        note = NSTextField(wrappingLabelWithString: tr("onboarding.firstKeyIgnored"))
+        note = NSTextField(wrappingLabelWithString: tr("onboarding.returnHint"))
         note.font = .systemFont(ofSize: 12)
         note.textColor = .secondaryLabelColor
 
@@ -199,8 +199,11 @@ final class OnboardingContentView: NSView {
         later.isHidden = !buttons.showsLater
         start.title = tr(buttons.primary == .getStarted ? "onboarding.start" : "onboarding.menu.done")
         start.isEnabled = buttons.primaryEnabled
-        // The return hint gets its own line, so "Pairing & Setup…" is never split across lines.
-        note.stringValue = tr("onboarding.firstKeyIgnored") + (buttons.showsReturnHint ? "\n" + tr("onboarding.returnHint") : "")
+        // The only note left is the return hint (the NEW-04 first-press note went with the
+        // swallow); opened from the menu there is no note at all, so nothing is left below the rows.
+        note.stringValue = tr("onboarding.returnHint")
+        note.isHidden = !buttons.showsReturnHint
+        noteIcon.isHidden = !buttons.showsReturnHint
         rowsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let rows: [(String, String, OnboardingChecklist.Row)] = [
             (tr("onboarding.ax.title"), tr("onboarding.ax.detail"), checklist.accessibility),

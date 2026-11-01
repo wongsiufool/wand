@@ -182,7 +182,6 @@
 "onboarding.value.touchReceived" = "已收到触摸";
 "onboarding.touchPrompt" = "请在遥控器触控板上滑动一下…";
 "onboarding.value.batteryUnavailable" = "不可用（这台遥控器不报告电量）";
-"onboarding.firstKeyIgnored" = "刚连接的 2 秒内，第一次按键会被忽略，以免配对握手误触发；再按一次即可。";
 "onboarding.later" = "稍后再说";
 "onboarding.start" = "开始使用";
 "onboarding.requiredHint" = "辅助功能和输入监控是必需项";

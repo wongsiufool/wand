@@ -182,7 +182,6 @@
 "onboarding.value.touchReceived" = "Touch received";
 "onboarding.touchPrompt" = "Swipe on the remote’s touch surface…";
 "onboarding.value.batteryUnavailable" = "Unavailable (this remote doesn’t report battery)";
-"onboarding.firstKeyIgnored" = "Right after a remote connects, its first press within 2 seconds is ignored to avoid stray input. Just press again.";
 "onboarding.later" = "Not Now";
 "onboarding.start" = "Get Started";
 "onboarding.requiredHint" = "Accessibility and Input Monitoring are required";

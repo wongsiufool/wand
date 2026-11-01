@@ -1,8 +1,8 @@
 import XCTest
 import WandCore
 
-/// NEW-04: "swallow the first press after connect" is a policy (default on, bounded by a
-/// window), not an unconditional rule.
+/// NEW-04 / CX-02: "swallow the first press after connect" is a policy, off by default; when
+/// explicitly enabled it is bounded by a window, not an unconditional rule.
 final class InputConnectFilterTests: XCTestCase {
     private func harness(_ policy: InputConnectSwallowPolicy) -> InputHarness {
         var config = InputPipeline.Configuration()
@@ -13,14 +13,23 @@ final class InputConnectFilterTests: XCTestCase {
         return h
     }
 
-    func testDefaultPolicyIsOnWithAWindow() {
+    func testDefaultPolicyIsOff() {
         XCTAssertEqual(InputPipeline.Configuration().connectSwallow, .default)
-        XCTAssertTrue(InputConnectSwallowPolicy.default.isEnabled)
-        XCTAssertEqual(InputConnectSwallowPolicy.default.window, InputTuning.connectSwallowWindow)
+        XCTAssertFalse(InputConnectSwallowPolicy.default.isEnabled)
+        XCTAssertTrue(InputConnectSwallowPolicy.enabled.isEnabled)
+        XCTAssertEqual(InputConnectSwallowPolicy.enabled.window, InputTuning.connectSwallowWindow)
     }
 
-    func testDefaultPolicySwallowsOnlyTheFirstPressInsideTheWindow() {
+    /// CX-02: by default the first press right after connect does its action.
+    func testDefaultPolicyKeepsTheFirstPressAfterConnect() {
         let h = harness(.default)
+        h.press("menu", at: 0.05)
+        XCTAssertEqual(h.performed, ["menu=esc"])
+        XCTAssertTrue(h.probes.contains { $0.hasPrefix("NEW-04 first press after connect NOT swallowed (policy off): menu") })
+    }
+
+    func testEnabledPolicySwallowsOnlyTheFirstPressInsideTheWindow() {
+        let h = harness(.enabled)
         h.press("menu", at: 0.5)
         XCTAssertEqual(h.performed, [])
         h.press("menu", at: 1.0)
@@ -28,8 +37,8 @@ final class InputConnectFilterTests: XCTestCase {
         XCTAssertTrue(h.probes.contains { $0.hasPrefix("NEW-04 swallowed first press after connect: menu") })
     }
 
-    func testDefaultPolicyKeepsAFirstPressAfterTheWindow() {
-        let h = harness(.default)
+    func testEnabledPolicyKeepsAFirstPressAfterTheWindow() {
+        let h = harness(.enabled)
         h.press("siri", at: InputTuning.connectSwallowWindow + 3)
         XCTAssertEqual(h.performed, ["siri=space"])
         XCTAssertTrue(h.probes.contains { $0.hasPrefix("NEW-04 first press after connect NOT swallowed (policy on): siri") })
@@ -44,7 +53,7 @@ final class InputConnectFilterTests: XCTestCase {
 
     /// The release (and the mirrors) of a swallowed press are swallowed with it.
     func testSwallowedSelectPressLeavesNoMouseEvents() {
-        let h = harness(.default)
+        let h = harness(.enabled)
         h.press("select", at: 0.2, ifaces: [1, 2, 3])
         h.at(1)
         XCTAssertEqual(h.mouse, [])
@@ -54,7 +63,7 @@ final class InputConnectFilterTests: XCTestCase {
     }
 
     func testRearmsOnEveryConnection() {
-        let h = harness(.default)
+        let h = harness(.enabled)
         h.press("menu", at: 0.1)
         h.pipeline.remoteDisconnected()
         h.at(5)

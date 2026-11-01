@@ -2,8 +2,10 @@ import Foundation
 
 /// NEW-04: whether the first press after a connection is swallowed. The old handler always
 /// dropped the first key-down after connect, on the unproven assumption that the connection
-/// handshake produces one. Until the probe log settles that, the behavior stays on by default,
-/// but bounded: only a press within `window` of the first interface attaching is dropped.
+/// handshake produces one; no device log has shown such a report, so it is off by default
+/// (CX-02). `.enabled` stays for diagnosis, bounded to presses within `window` of the first
+/// interface attaching. If a real handshake report turns up, filter that report, not the
+/// first press.
 public struct InputConnectSwallowPolicy: Equatable {
     public var isEnabled: Bool
     public var window: TimeInterval
@@ -13,7 +15,8 @@ public struct InputConnectSwallowPolicy: Equatable {
         self.window = window
     }
 
-    public static let `default` = InputConnectSwallowPolicy(isEnabled: true, window: InputTuning.connectSwallowWindow)
+    public static let enabled = InputConnectSwallowPolicy(isEnabled: true, window: InputTuning.connectSwallowWindow)
+    public static let `default` = InputConnectSwallowPolicy.disabled
     public static let disabled = InputConnectSwallowPolicy(isEnabled: false, window: 0)
 }
 
