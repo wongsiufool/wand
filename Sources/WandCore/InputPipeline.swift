@@ -155,11 +155,12 @@ public final class InputPipeline {
 
     // MARK: - Input
 
-    /// A raw HID button report. The disposition is returned for logging / side effects.
+    /// A raw HID button report. `time` is when it happened (the report's own timestamp on this
+    /// clock, CX-10); nil or later than now means now. The disposition is returned for logging.
     @discardableResult
     public func handleHID(source: InputSource, button: String, phase: InputPhase,
-                          device: DeviceID = .unspecified) -> InputDeduplicator.Disposition {
-        let now = clock.now
+                          device: DeviceID = .unspecified, time: TimeInterval? = nil) -> InputDeduplicator.Disposition {
+        let now = eventTime(time)
         let disposition = dedup.process(InputEvent(source: source, button: button, phase: phase, time: now, device: device))
         switch disposition {
         case .logicalDown:
@@ -175,9 +176,17 @@ public final class InputPipeline {
         return disposition
     }
 
-    /// A media-key event from the event tap (already mapped to a remote button name).
-    public func handleMediaKey(button: String, phase: InputPhase, isRepeat: Bool) -> InputMediaKeyArbiter.Verdict {
-        arbiter.handleMediaKey(button: button, phase: phase, isRepeat: isRepeat)
+    /// A media-key event from the event tap (already mapped to a remote button name); `time`
+    /// as for `handleHID`.
+    public func handleMediaKey(button: String, phase: InputPhase, isRepeat: Bool,
+                               time: TimeInterval? = nil) -> InputMediaKeyArbiter.Verdict {
+        arbiter.handleMediaKey(button: button, phase: phase, isRepeat: isRepeat, time: eventTime(time))
+    }
+
+    /// When an event happened: its own time, never later than now.
+    private func eventTime(_ time: TimeInterval?) -> TimeInterval {
+        let now = clock.now
+        return time.map { min($0, now) } ?? now
     }
 
     // MARK: - Logical events

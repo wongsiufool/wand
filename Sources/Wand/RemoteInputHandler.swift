@@ -171,7 +171,8 @@ class RemoteInputHandler {
         // mirrored reports into one logical press per physical remote (NEW-06, NEW-01).
         let source = InputSource.hid(interface: interface, usagePage: usagePage, usage: usage)
         let disposition = pipeline.handleHID(source: source, button: buttonName,
-                                             phase: intValue == 1 ? .down : .up, device: device)
+                                             phase: intValue == 1 ? .down : .up, device: device,
+                                             time: EventClock.time(ofTicks: IOHIDValueGetTimeStamp(value)))
         if disposition == .logicalDown {
             lifecycle?.noteActivity(device)
             onButtonAccepted?(buttonName, device)
@@ -184,4 +185,18 @@ class RemoteInputHandler {
 private func inputValueCallback(context: UnsafeMutableRawPointer?, result: IOReturn, sender: UnsafeMutableRawPointer?, value: IOHIDValue) {
     guard let context = context else { return }
     Unmanaged<RemoteInputHandler>.fromOpaque(context).takeUnretainedValue().handleInputValue(value)
+}
+
+/// Event timestamps (mach ticks) on the pipeline's clock (`SystemClock`), CX-10.
+enum EventClock {
+    private static let converter: EventTimestampConverter = {
+        var info = mach_timebase_info_data_t()
+        mach_timebase_info(&info)
+        return EventTimestampConverter(numer: info.numer, denom: info.denom)
+    }()
+
+    /// nil when the stamp is unusable (the pipeline then uses the time of the callback).
+    static func time(ofTicks ticks: UInt64) -> TimeInterval? {
+        converter.time(ofTicks: ticks, nowTicks: mach_absolute_time(), clockNow: SystemClock().now)
+    }
 }

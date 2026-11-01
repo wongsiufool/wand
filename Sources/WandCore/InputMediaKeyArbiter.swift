@@ -143,8 +143,10 @@ public final class InputMediaKeyArbiter {
         edges[key, default: []].append(event.time)
     }
 
-    public func handleMediaKey(button: String, phase: InputPhase, isRepeat: Bool) -> Verdict {
-        let now = clock.now
+    /// `time`: when the event happened (CX-10); nil means now. The hold timeout still runs from
+    /// the moment of the call.
+    public func handleMediaKey(button: String, phase: InputPhase, isRepeat: Bool, time: TimeInterval? = nil) -> Verdict {
+        let now = time ?? clock.now
         guard isRemoteConnected else { return .pass }
 
         let continuing = isRepeat || phase == .up

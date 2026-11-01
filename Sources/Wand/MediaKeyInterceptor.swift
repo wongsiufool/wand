@@ -17,9 +17,10 @@ class MediaKeyInterceptor {
     private var runLoopSource: CFRunLoopSource?
     private var wakeObserver: NSObjectProtocol?
     
-    /// Decide what to do with one media-key edge (key, isDown, isRepeat). `.hold` keeps a copy
-    /// of the event until `resolveHeld(ticket:reinject:)` is called.
-    var onMediaKey: ((MediaKeyType, Bool, Bool) -> InputMediaKeyArbiter.Verdict)?
+    /// Decide what to do with one media-key edge (key, isDown, isRepeat, when it happened —
+    /// nil if its timestamp is unusable). `.hold` keeps a copy of the event until
+    /// `resolveHeld(ticket:reinject:)` is called.
+    var onMediaKey: ((MediaKeyType, Bool, Bool, TimeInterval?) -> InputMediaKeyArbiter.Verdict)?
 
     /// Copies of events withheld from the system while their source is undecided, by ticket.
     private var heldEvents: [Int: CGEvent] = [:]
@@ -213,7 +214,7 @@ class MediaKeyInterceptor {
 
         // Copy first: once we return nil the original belongs to the system again.
         let copy = event.copy()
-        let verdict = handler(key, isKeyDown, isRepeat)
+        let verdict = handler(key, isKeyDown, isRepeat, EventClock.time(ofTicks: event.timestamp))
         // BUG-01 probe: event-source fields of keyboard vs remote media keys, in case one of them
         // identifies the device better than timing does.
         rmProbe(String(format: "BUG-01 tap %@ %@%@ stateID=%lld pid=%lld flags=0x%llX → %@",

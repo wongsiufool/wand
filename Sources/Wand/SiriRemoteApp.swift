@@ -175,10 +175,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         
         // Start media key interceptor
         let interceptor = MediaKeyInterceptor()
-        interceptor.onMediaKey = { [weak pipeline] keyType, isDown, isRepeat in
+        interceptor.onMediaKey = { [weak pipeline] keyType, isDown, isRepeat, time in
             guard let pipeline = pipeline else { return .pass }
             return pipeline.handleMediaKey(button: Self.buttonName(for: keyType),
-                                           phase: isDown ? .down : .up, isRepeat: isRepeat)
+                                           phase: isDown ? .down : .up, isRepeat: isRepeat, time: time)
         }
         pipeline.onMediaResolved = { [weak interceptor] ticket, resolution in
             interceptor?.resolveHeld(ticket: ticket, reinject: resolution == .reinject)
