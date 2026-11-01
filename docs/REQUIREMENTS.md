@@ -219,7 +219,7 @@ Wand 是一个 macOS 菜单栏应用，把 Apple Siri Remote（A1513/A1962、A25
 
 **注意：编译优化级别变了。** 旧 `build.sh` 直接调 `swiftc` 不带 `-O`（相当于 debug），现在是 release（`-O`）。逻辑不变，但触控、双击窗口、seize 延迟等时序敏感路径需真机回归一次。
 
-**硬件探测日志**（只记录、不改逻辑，日志前缀统一为 `🔬 probe`，查看：`grep '🔬 probe' /tmp/wand.log`）：
+**硬件探测日志**（只记录、不改逻辑，日志前缀统一为 `🔬 probe`，查看：`grep '🔬 probe' ~/Library/Logs/Wand/wand.log`）：
 
 - BUG-02：每个多点触控设备的 isBuiltIn、isOpaqueSurface、familyID、driverType、传感器尺寸、deviceID，以及最终选中了哪台、为什么。
 - NEW-04：连接后被吞掉的第一次按键（按钮名、page、usage）。

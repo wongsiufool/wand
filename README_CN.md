@@ -44,19 +44,19 @@ Wand 是一个 macOS 菜单栏应用:配对你手上已有的 Siri Remote,把它
 4. 通过蓝牙将 Siri Remote 与 Mac 配对
 5. 打开**菜单栏图标 → 打开遥控器面板…**配置映射
 
-诊断日志写入 `/tmp/wand.log`。
+诊断日志写入 `~/Library/Logs/Wand/wand.log`（仅当前用户可读，单文件上限 5 MB，保留 1 个旧文件）。逐事件日志默认关闭，可用 `defaults write com.wand.app debugLogging -bool true` 打开。
 
 ## 构建
 
 ```bash
 ./build.sh                # 经 SwiftPM 发布构建：在 ./Wand 产出 arm64 + x86_64 通用二进制
 ./create_app_bundle.sh    # 打包 + ad-hoc 签名 Wand.app
-./create_dmg.sh           # 完整分发包：Developer ID 签名 + DMG
-NOTARY_PROFILE=<profile> ./create_dmg.sh   # + 公证与钉票据（正式发布）
+ALLOW_ADHOC=1 ./create_dmg.sh              # 本地开发用 DMG：dist/Wand-<版本>-adhoc.dmg
+NOTARY_PROFILE=<profile> ./create_dmg.sh   # 正式发布：Developer ID 签名 + 公证 + 钉票据
 swift test                # 单元测试（纯逻辑，位于 Sources/WandCore）
 ```
 
-`create_dmg.sh` 会自动探测钥匙串中的 Developer ID 证书,没有则降级为 ad-hoc 签名并给出警告。公证凭据的一次性配置见脚本头部注释。
+版本号只在 `VERSION` 文件中定义，`CFBundleVersion` 取提交数。`create_dmg.sh` 每次都在临时目录从头编译，并检查最终 DMG 里的 App（通用二进制、hardened runtime、entitlements、版本号）。正式发布要求工作区干净、有 Developer ID Application 证书和 `NOTARY_PROFILE`，缺一即失败，不会降级为 ad-hoc 签名。产物输出到 `dist/`，附 `.sha256` 文件和构建记录（源码提交、校验和）。公证凭据的一次性配置见脚本头部注释。
 
 > 提示:ad-hoc 签名将 TCC 权限绑定到二进制哈希,重新编译后需在系统设置中重新授权。
 

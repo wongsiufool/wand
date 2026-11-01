@@ -38,3 +38,6 @@ Thumbs.db
 # macOS
 .AppleDouble
 .LSOverride
+
+# Release output (create_dmg.sh)
+/dist/
