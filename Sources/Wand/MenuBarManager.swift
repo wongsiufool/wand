@@ -191,7 +191,7 @@ class MenuBarManager {
     let appStatus: AppStatus
     /// Menu bar icon and menu (design v2 ⑨ / ⑪).
     private var statusMenu: StatusMenuController?
-    private var remotePanelController: RemotePanelController?
+    private var remotePanelController: PanelWindowController?
     private var pairingGuideController: PairingGuideController?
     private var onboardingController: OnboardingWindowController?
 
@@ -326,7 +326,7 @@ class MenuBarManager {
         onboardingController?.show(mode: mode)
     }
 
-    private func showPairingGuide() {
+    func showPairingGuide() {
         if pairingGuideController == nil {
             pairingGuideController = PairingGuideController()
         }
@@ -337,7 +337,7 @@ class MenuBarManager {
     func showRemotePanel() {
         InstalledApps.refresh()   // background; the picker shows the cached list meanwhile
         if remotePanelController == nil {
-            remotePanelController = RemotePanelController(manager: self)
+            remotePanelController = PanelWindowController(manager: self)
         }
         // This is an accessory app (no Dock icon), so its windows don't come forward on their
         // own — a pinch fired while another app is active would open the panel behind it.
@@ -350,13 +350,11 @@ class MenuBarManager {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             self.isConnected = connected
-            self.remotePanelController?.updateConnectionStatus(connected)
         }
     }
 
     func updateRemoteModel(_ model: AppleRemoteModel) {
         remoteModel = model
-        remotePanelController?.updateRemoteModel(model)
     }
 
     // MARK: - Mappings

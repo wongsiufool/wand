@@ -19,6 +19,13 @@ final class AppStatus {
     private(set) var roster = RemoteRoster()
     /// Button / touch checks per remote and connection (CX-11).
     private(set) var checks = OnboardingCheckLedger()
+    /// When each remote was last pressed ("Just used" in the panel, the diagram follows it).
+    private(set) var lastPress: [DeviceID: TimeInterval] = [:]
+    private(set) var lastPressedDevice: DeviceID?
+    /// The remote whose trackpad drives the pointer (NFR-07), nil when none.
+    private(set) var cursorDevice: DeviceID?
+    /// Remotes in the order first seen this run (for "(2)" names).
+    private(set) var seenOrder: [DeviceID] = []
 
     private let clock: MonotonicClock
     var now: TimeInterval { clock.now }
@@ -43,7 +50,22 @@ final class AppStatus {
         let connected = registry.devices.map { (id: $0.id, model: $0.model) }
         roster.update(connected: connected, primary: registry.status.primary, now: now)
         checks.sync(connected: Set(connected.map(\.id)))
+        for remote in connected where !seenOrder.contains(remote.id) { seenOrder.append(remote.id) }
         changed()
+    }
+
+    /// The trackpad started following another MultitouchSupport device (or none).
+    func cursorDeviceChanged(_ id: DeviceID?) {
+        guard id != cursorDevice else { return }
+        cursorDevice = id
+        changed()
+    }
+
+    /// Display name with "(2)" for a second remote of the same model.
+    func displayName(of entry: RemoteRoster.Entry) -> String {
+        let ordered = seenOrder.compactMap { id in roster.entries[id].map { (id: id, model: $0.model) } }
+        guard let n = RemoteNaming.ordinals(ordered)[entry.id] else { return entry.model.shortName }
+        return "\(entry.model.shortName) (\(n))"
     }
 
     /// A remote's connection ended: its checks start over when it connects again.
@@ -59,7 +81,10 @@ final class AppStatus {
     }
 
     func buttonAccepted(_ storageKey: String, device: DeviceID) {
-        if checks.button(storageKey, device: device) { changed() }
+        lastPress[device] = now
+        lastPressedDevice = device
+        _ = checks.button(storageKey, device: device)
+        changed()
     }
 
     /// A valid touch from the remote that owns this trackpad (nil: none known; ignored).

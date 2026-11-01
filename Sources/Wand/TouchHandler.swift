@@ -86,6 +86,9 @@ class TouchHandler {
     /// Any valid touch output (move, scroll, tap, pinch), with the MultitouchSupport deviceID
     /// (the remote's digitizer LocationID); the onboarding check. Called on main.
     var onTouchActivity: ((UInt64?) -> Void)?
+    /// The MultitouchSupport device driving the pointer changed (its deviceID, nil when none).
+    /// Called on main.
+    var onActiveDeviceChanged: ((UInt64?) -> Void)?
     /// Returns whether tap-to-click is currently enabled; nil defaults to enabled. Called on main.
     var isTapEnabled: (() -> Bool)?
     private let reconnectInterval: TimeInterval = 2.0
@@ -228,6 +231,7 @@ class TouchHandler {
         deviceID = id
         register(MTAPI.ref(dev), touchCallback, context.toOpaque())
         let status = start(MTAPI.ref(dev), 0)
+        onActiveDeviceChanged?(id)
         rmProbe(String(format: "BUG-05 trackpad started deviceID=0x%llX session=%d status=%d (%@)",
                        id, generation, status, reason))
     }
@@ -248,6 +252,7 @@ class TouchHandler {
         }
         device = nil
         deviceID = nil
+        onActiveDeviceChanged?(nil)
     }
 
     private func startReconnectTimer() {
