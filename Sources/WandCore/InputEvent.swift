@@ -107,8 +107,10 @@ public enum InputTuning {
     /// press is never a mirror, so a fast genuine re-press does not depend on this. 待真机（probe: NEW-06 mirror spread）
     public static let mirrorWindow: TimeInterval = 0.05
     /// BUG-01, HID first: a media-key event within this long after the same button's HID edge
-    /// is attributed to the remote. Costs no latency; 0.2s is the old debounce value. 待真机（probe: BUG-01 Δ）
-    public static let mediaEvidenceWindow: TimeInterval = 0.2
+    /// is attributed to the remote. Costs no latency. Device log: mirrors arrive 0.3–13 ms after
+    /// HID; 50 ms keeps the window in which a keyboard press of the same key can be mistaken
+    /// for the remote's small (CX-01; it was 0.2 s). 待真机（probe: BUG-01 Δ）
+    public static let mediaEvidenceWindow: TimeInterval = 0.05
     /// BUG-01, media key first (W): how long a media-key event is held waiting for the same
     /// button's HID edge before being re-injected to the system. Adds this much latency to
     /// keyboard media keys, and only while a remote is connected. 待真机（probe: BUG-01 Δ）

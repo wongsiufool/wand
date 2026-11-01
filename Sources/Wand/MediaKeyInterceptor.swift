@@ -23,6 +23,10 @@ class MediaKeyInterceptor {
 
     /// Copies of events withheld from the system while their source is undecided, by ticket.
     private var heldEvents: [Int: CGEvent] = [:]
+    /// CX-01 option B: field samples (trace level only, first 3 per button and source).
+    private var fieldSurvey = MediaKeyFieldSurvey()
+    /// Fields of held events still waiting for their source, by ticket.
+    private var heldFields: [Int: (button: String, fields: [(Int, Int64)])] = [:]
 
     /// Marks events Wand re-injects (in eventSourceUserData) so this tap lets them through.
     static let reinjectedEventTag: Int64 = 0x57414E44   // "WAND"
@@ -104,6 +108,9 @@ class MediaKeyInterceptor {
     /// Settle a held event: drop it (it was the remote's) or post it back to the system,
     /// tagged so this tap does not intercept it a second time.
     func resolveHeld(ticket: Int, reinject: Bool) {
+        if let sample = heldFields.removeValue(forKey: ticket) {
+            surveyFields(sample.fields, button: sample.button, source: reinject ? .system : .remote)
+        }
         guard let event = heldEvents.removeValue(forKey: ticket) else { return }
         guard reinject else { return }
         event.setIntegerValueField(.eventSourceUserData, value: Self.reinjectedEventTag)
@@ -186,6 +193,19 @@ class MediaKeyInterceptor {
                        event.getIntegerValueField(.eventSourceStateID),
                        event.getIntegerValueField(.eventSourceUnixProcessID),
                        event.flags.rawValue, "\(verdict)"))
+        if WandLog.isEnabled(.trace) {
+            let button = "\(key)"
+            switch verdict {
+            case .pass where fieldSurvey.wants(button: button, source: .system):
+                surveyFields(Self.integerFields(of: event), button: button, source: .system)
+            case .consume where fieldSurvey.wants(button: button, source: .remote):
+                surveyFields(Self.integerFields(of: event), button: button, source: .remote)
+            case .hold(let ticket) where fieldSurvey.wantsAny(button: button):
+                heldFields[ticket] = (button, Self.integerFields(of: event))
+            default:
+                break
+            }
+        }
         switch verdict {
         case .pass:
             return Unmanaged.passUnretained(event)
@@ -197,6 +217,18 @@ class MediaKeyInterceptor {
             guard let copy = copy else { return Unmanaged.passUnretained(event) }
             heldEvents[ticket] = copy
             return nil
+        }
+    }
+
+    private func surveyFields(_ fields: [(Int, Int64)], button: String, source: MediaKeyFieldSurvey.Source) {
+        if let line = fieldSurvey.record(button: button, source: source, fields: fields) {
+            rmTrace("🔬 probe \(line)")
+        }
+    }
+
+    private static func integerFields(of event: CGEvent) -> [(Int, Int64)] {
+        MediaKeyFieldSurvey.fieldRange.compactMap { raw in
+            CGEventField(rawValue: UInt32(raw)).map { (raw, event.getIntegerValueField($0)) }
         }
     }
 

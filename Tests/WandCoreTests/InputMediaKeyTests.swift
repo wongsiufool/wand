@@ -29,7 +29,7 @@ final class InputMediaKeyTests: XCTestCase {
         XCTAssertEqual(h.performed, ["volumeUp=up"])
     }
 
-    // MARK: Keyboard while a remote is connected (remote seized → it sends no media events)
+    // MARK: Keyboard while a remote is connected and the remote sends HID only
 
     func testKeyboardMediaKeyIsHandedBackAfterTheHoldWindow() {
         let h = InputHarness.connected()
@@ -103,7 +103,7 @@ final class InputMediaKeyTests: XCTestCase {
         XCTAssertEqual(h.fate(second), "reinject")
     }
 
-    // MARK: Remote reaching both paths (seize failed → opened unseized, BUG-01 acceptance 3)
+    // MARK: Remote reaching both paths (its media mirror; seen on device even when seized)
 
     func testHIDFirstThenMediaFiresOnceAndConsumesBoth() {
         let h = InputHarness.connected()
@@ -237,4 +237,112 @@ final class InputMediaKeyTests: XCTestCase {
         h.at(1)
         XCTAssertEqual(h.resolutions.count, 1, "the cancelled hold timer must not resolve it twice")
     }
+
+    // MARK: Same key on the keyboard and the remote at the same time (CX-01)
+
+    /// Events that reached the system (passed, or held and re-injected), in decision order.
+    private func toSystem(_ h: InputHarness, _ events: [(String, InputMediaKeyArbiter.Verdict)]) -> [String] {
+        events.filter { ["pass", "reinject"].contains(h.fate($0.1)) }.map(\.0)
+    }
+
+    /// Remote HID only (no mirror), keyboard same key 60 ms later — outside the 50 ms window, the
+    /// keyboard press (down and up) reaches the system. (It used to be eaten up to 200 ms.)
+    func testHIDOnlyRemoteThenKeyboardSameKeyAfterTheWindowPasses() {
+        let h = InputHarness.connected()
+        h.at(0); h.hid("playPause", .down)
+        h.at(0.06); let down = h.media("playPause", .down)
+        h.at(0.08); h.hid("playPause", .up)
+        h.at(0.2); let up = h.media("playPause", .up)
+        h.at(1)
+        XCTAssertEqual(toSystem(h, [("down", down), ("up", up)]), ["down", "up"])
+        XCTAssertEqual(h.performed, ["playPause=enter"])
+    }
+
+    /// Known limit, pinned: HID only, keyboard same key inside the window → consumed.
+    func testHIDOnlyRemoteThenKeyboardSameKeyInsideTheWindowIsTheKnownLimit() {
+        let h = InputHarness.connected()
+        h.at(0); h.hid("playPause", .down)
+        h.at(0.01)
+        XCTAssertEqual(h.media("playPause", .down), .consume)
+    }
+
+    /// Remote press with its mirror, keyboard same key 5 ms after the HID edge (before the
+    /// mirror): one event of each identical pair is consumed, so the system still gets exactly
+    /// one down and one up — the keyboard's press, whichever copy carries it.
+    func testRemoteWithMirrorAndKeyboardSameKeyInsideTheWindow() {
+        let h = InputHarness.connected()
+        var events: [(String, InputMediaKeyArbiter.Verdict)] = []
+        h.at(0); h.hid("playPause", .down)
+        h.at(0.005); events.append(("down", h.media("playPause", .down)))   // keyboard
+        h.at(0.010); events.append(("down", h.media("playPause", .down)))   // remote mirror
+        h.at(0.3); events.append(("up", h.media("playPause", .up)))         // keyboard release
+        h.at(0.5); h.hid("playPause", .up)
+        h.at(0.51); events.append(("up", h.media("playPause", .up)))        // remote mirror
+        h.at(2)
+        XCTAssertEqual(toSystem(h, events), ["down", "up"])
+        XCTAssertEqual(h.performed, ["playPause=enter"])
+    }
+
+    /// Reverse order: keyboard first (held), then the remote's HID edge and mirror.
+    func testKeyboardFirstThenRemoteSameKey() {
+        let h = InputHarness.connected()
+        var events: [(String, InputMediaKeyArbiter.Verdict)] = []
+        h.at(0); events.append(("down", h.media("mute", .down)))            // keyboard: held
+        h.at(0.02); h.hid("mute", .down)                                    // claims it
+        h.at(0.03); events.append(("down", h.media("mute", .down)))         // remote mirror
+        h.at(0.12); h.hid("mute", .up)
+        h.at(0.13); events.append(("up", h.media("mute", .up)))             // remote mirror
+        h.at(0.4); events.append(("up", h.media("mute", .up)))              // keyboard release
+        h.at(2)
+        XCTAssertEqual(toSystem(h, events), ["down", "up"])
+    }
+
+    /// Both held for a while: the keyboard's repeats and release always reach the system; the
+    /// remote's mirror press and release are consumed.
+    func testOverlappingLongPressesOfTheSameKey() {
+        let h = InputHarness.connected()
+        var keyboard: [InputMediaKeyArbiter.Verdict] = []
+        var remote: [InputMediaKeyArbiter.Verdict] = []
+        h.at(0); keyboard.append(h.media("volumeUp", .down))
+        h.at(0.5); keyboard.append(h.media("volumeUp", .down, repeat: true))
+        h.at(0.6); h.hid("volumeUp", .down)
+        h.at(0.61); remote.append(h.media("volumeUp", .down))
+        h.at(0.7); keyboard.append(h.media("volumeUp", .down, repeat: true))   // both holding
+        h.at(0.9); h.hid("volumeUp", .up)
+        h.at(0.91); remote.append(h.media("volumeUp", .up))
+        h.at(1.0); keyboard.append(h.media("volumeUp", .down, repeat: true))
+        h.at(1.2); keyboard.append(h.media("volumeUp", .up))
+        h.at(3)
+        XCTAssertEqual(keyboard.map(h.fate), ["reinject", "pass", "pass", "pass", "pass"])
+        XCTAssertEqual(remote.map(h.fate), ["consume", "consume"])
+    }
+
+    /// Both holding; the keyboard lets go first: with no remote HID up edge its release is held
+    /// briefly and handed back; the remote's later release is still consumed.
+    func testOverlapKeyboardReleasesFirst() {
+        let h = InputHarness.connected()
+        h.at(0); h.hid("volumeDown", .down)
+        h.at(0.01); let remoteDown = h.media("volumeDown", .down)
+        h.at(0.2); let keyDown = h.media("volumeDown", .down)
+        h.at(0.4); let keyUp = h.media("volumeDown", .up)
+        h.at(0.6); h.hid("volumeDown", .up)
+        h.at(0.61); let remoteUp = h.media("volumeDown", .up)
+        h.at(2)
+        XCTAssertEqual([remoteDown, keyDown, keyUp, remoteUp].map(h.fate), ["consume", "reinject", "reinject", "consume"])
+    }
+
+    /// The remote's mirror release before its HID up edge: the late edge is absorbed and cannot
+    /// vouch for a keyboard release right after.
+    func testLateHIDUpEdgeAfterAConsumedReleaseVouchesForNothing() {
+        let h = InputHarness.connected()
+        h.at(0); h.hid("mute", .down)
+        h.at(0.01); _ = h.media("mute", .down)
+        h.at(0.1); XCTAssertEqual(h.media("mute", .up), .consume)       // mirror up first
+        h.at(0.11); h.hid("mute", .up)                                  // its HID edge, late
+        h.at(0.12); let keyboardDown = h.media("mute", .down)
+        h.at(0.13); let keyboardUp = h.media("mute", .up)
+        h.at(1)
+        XCTAssertEqual([keyboardDown, keyboardUp].map(h.fate), ["reinject", "reinject"])
+    }
 }
+

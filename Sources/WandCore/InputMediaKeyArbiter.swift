@@ -3,18 +3,26 @@ import Foundation
 /// Decides, for every NX_SYSDEFINED media-key event the tap sees, whether it came from the
 /// remote (consume it) or from a keyboard / anything else (let the system have it) — BUG-01.
 ///
-/// The tap carries no device identity, so attribution needs *evidence*: a logical HID edge of
-/// the same button and phase from the remote. A time window can only correlate, so the rule is
-/// kept narrow — remote connected, same button, same phase, and one HID edge vouches for at
-/// most one media event:
+/// The tap carries no device identity, and seizing the remote's interfaces does not stop its
+/// media mirror (device log: every seized press still produced one, 0.3–13 ms after HID, with
+/// the same stateID / pid / flags as a keyboard). Attribution therefore needs *evidence*: a
+/// logical HID edge of the same button and phase from the remote. Rules (CX-01):
 ///
 /// - Remote not connected → pass everything.
-/// - HID first: a matching unclaimed HID edge within `evidenceWindow` → consume.
-/// - Media first: hold the event (the App keeps a copy and returns nil to the system) for up to
-///   `holdWindow`. A matching HID edge in time → consume; otherwise → re-inject it unchanged.
-/// - Repeats and the release follow the verdict of their press: a keyboard key that was handed
-///   back keeps passing, a remote key keeps being consumed. While a press is still held, its
-///   later events queue behind it and resolve with it, in order.
+/// - **Counting**: one HID edge vouches for at most one media event, within `evidenceWindow`
+///   (HID first) or `holdWindow` (media first: the event is held, the App keeps a copy and
+///   returns nil, and it is re-injected unchanged when no edge comes). Any media event beyond
+///   the remote's edges goes to the system. Two identical events of one key (keyboard and the
+///   remote's mirror) thus always come out as "one consumed, one passed", whichever is which.
+/// - **Ownership per press**: the remote and the system can hold the same key at once. A repeat
+///   follows the one holder; with both holding it passes (a keyboard repeat is never eaten, at
+///   the cost of letting a remote repeat through). A release with one holder follows it; with
+///   both, it needs the remote's HID up edge to be consumed and otherwise goes to the system.
+/// - While a held press is undecided, later events of that key queue behind it and resolve with it.
+///
+/// Known limit: when the remote produces a HID edge but no mirror (or a mirror later than the
+/// window) and a keyboard press of the same key lands inside `evidenceWindow`, that keyboard
+/// press is consumed. Without a device-identifying event field this cannot be told apart.
 ///
 /// Media events never trigger mappings: the HID path is the only source of logical presses, so
 /// "media first" or "HID first" can no longer fire an action twice (NEW-05), and the media path
@@ -36,16 +44,16 @@ public final class InputMediaKeyArbiter {
         case reinject
     }
 
-    private enum Owner { case remote, system }
-
     private struct EdgeKey: Hashable {
         let button: String
         let phase: InputPhase
     }
 
-    private struct Edge {
-        var time: TimeInterval
-        var claimed: Bool
+    /// Who is holding a key down, as far as the media path is concerned.
+    private struct Holders {
+        var remote = false
+        var system = false
+        var isEmpty: Bool { !remote && !system }
     }
 
     private final class HeldPress {
@@ -74,8 +82,12 @@ public final class InputMediaKeyArbiter {
     public var onResolve: ((Int, Resolution) -> Void)?
     public var onProbe: ((String) -> Void)?
 
-    private var lastHID: [EdgeKey: Edge] = [:]
-    private var activePress: [String: Owner] = [:]
+    /// Unclaimed HID edges (their times), oldest first.
+    private var edges: [EdgeKey: [TimeInterval]] = [:]
+    private var holders: [String: Holders] = [:]
+    /// Remote releases consumed before their HID up edge arrived: that edge is absorbed, so it
+    /// cannot vouch for a keyboard release afterwards.
+    private var consumedUpsAwaitingEdge: [String: Int] = [:]
     private var held: [HeldPress] = []
     private var nextTicket = 1
 
@@ -101,8 +113,9 @@ public final class InputMediaKeyArbiter {
         isRemoteConnected = false
         let presses = held
         held.removeAll()
-        activePress.removeAll()
-        lastHID.removeAll()
+        holders.removeAll()
+        edges.removeAll()
+        consumedUpsAwaitingEdge.removeAll()
         for press in presses {
             press.task?.cancel()
             press.tickets.forEach { onResolve?($0, .reinject) }
@@ -112,18 +125,22 @@ public final class InputMediaKeyArbiter {
     /// Record a logical HID edge from the remote; resolves a held media press it matches.
     public func noteHID(_ event: InputLogicalEvent) {
         guard event.cause == .physical else { return }
-        let key = EdgeKey(button: event.button, phase: event.phase)
         if let index = held.firstIndex(where: { $0.button == event.button && $0.phase == event.phase }) {
             let press = held.remove(at: index)
             press.task?.cancel()
-            lastHID[key] = Edge(time: event.time, claimed: true)
-            if press.phase == .down && !press.ended { activePress[press.button] = .remote }
+            if press.phase == .down && !press.ended { holders[press.button, default: Holders()].remote = true }
+            if press.phase == .up { holders[press.button]?.remote = false }
             onProbe?(String(format: "BUG-01 media %@ %@ matched by HID %.1fms later (media first) → consume",
                             press.button, press.phase.rawValue, (event.time - press.time) * 1000))
             press.tickets.forEach { onResolve?($0, .consume) }
             return
         }
-        lastHID[key] = Edge(time: event.time, claimed: false)
+        if event.phase == .up, let waiting = consumedUpsAwaitingEdge[event.button] {
+            consumedUpsAwaitingEdge[event.button] = waiting > 1 ? waiting - 1 : nil
+            return
+        }
+        let key = EdgeKey(button: event.button, phase: event.phase)
+        edges[key, default: []].append(event.time)
     }
 
     public func handleMediaKey(button: String, phase: InputPhase, isRepeat: Bool) -> Verdict {
@@ -137,27 +154,54 @@ public final class InputMediaKeyArbiter {
             if phase == .up { press.ended = true }
             return .hold(ticket: ticket)
         }
-        if continuing, let owner = activePress[button] {
-            if phase == .up { activePress[button] = nil }
-            return owner == .remote ? .consume : .pass
-        }
-        if !continuing {
-            // A fresh down: whatever press of this key was still open has ended unseen.
-            activePress[button] = nil
-            held.filter { $0.button == button }.forEach { $0.ended = true }
+
+        let current = holders[button] ?? Holders()
+        if continuing && !current.isEmpty {
+            if isRepeat && phase == .down {
+                // One holder: follow it. Both: never eat the keyboard's repeat.
+                return current.system ? .pass : .consume
+            }
+            // A release.
+            if !current.system {
+                holders[button] = nil
+                if claimEdge(button: button, phase: .up, now: now) == nil {
+                    consumedUpsAwaitingEdge[button, default: 0] += 1
+                }
+                return .consume
+            }
+            if !current.remote {
+                holders[button] = nil
+                return .pass
+            }
+            // Both hold it: the remote's release must show its HID up edge.
+            if claimEdge(button: button, phase: .up, now: now) != nil {
+                holders[button]?.remote = false
+                onProbe?("BUG-01 media \(button) up with both holding: remote's HID up → consume")
+                return .consume
+            }
+            return hold(button: button, phase: phase, isRepeat: false, now: now, note: "both holding, no remote HID up yet")
         }
 
         // A new press (or an orphan repeat / release): look for the remote's HID edge first.
-        let key = EdgeKey(button: button, phase: phase)
-        let lastEdgeAge = lastHID[key].map { now - $0.time }
-        if let edge = lastHID[key], !edge.claimed, now - edge.time <= evidenceWindow {
-            lastHID[key]?.claimed = true
-            if phase == .down { activePress[button] = .remote }
+        if let edgeTime = claimEdge(button: button, phase: phase, now: now) {
+            if phase == .down { holders[button, default: Holders()].remote = true }
             onProbe?(String(format: "BUG-01 media %@ %@%@ %.1fms after HID (HID first) → consume",
-                            button, phase.rawValue, isRepeat ? " repeat" : "", (now - edge.time) * 1000))
+                            button, phase.rawValue, isRepeat ? " repeat" : "", (now - edgeTime) * 1000))
             return .consume
         }
+        return hold(button: button, phase: phase, isRepeat: isRepeat, now: now, note: nil)
+    }
 
+    /// Take the oldest unclaimed HID edge of `button` / `phase` still inside the evidence window.
+    private func claimEdge(button: String, phase: InputPhase, now: TimeInterval) -> TimeInterval? {
+        let key = EdgeKey(button: button, phase: phase)
+        var list = (edges[key] ?? []).filter { now - $0 <= evidenceWindow }
+        let claimed = list.isEmpty ? nil : list.removeFirst()
+        edges[key] = list.isEmpty ? nil : list
+        return claimed
+    }
+
+    private func hold(button: String, phase: InputPhase, isRepeat: Bool, now: TimeInterval, note: String?) -> Verdict {
         let ticket = issueTicket()
         let press = HeldPress(button: button, phase: phase, time: now, ticket: ticket)
         press.task = scheduler.schedule(after: holdWindow) { [weak self, weak press] in
@@ -165,15 +209,19 @@ public final class InputMediaKeyArbiter {
             self.timeout(press)
         }
         held.append(press)
-        let ageText = lastEdgeAge.map { String(format: "last HID edge %.1fms ago", $0 * 1000) } ?? "no HID edge"
-        onProbe?("BUG-01 media \(button) \(phase.rawValue)\(isRepeat ? " repeat" : "") with no HID evidence (\(ageText)) → hold")
+        onProbe?("BUG-01 media \(button) \(phase.rawValue)\(isRepeat ? " repeat" : "") with no HID evidence (\(note ?? "no unclaimed edge in \(Int(evidenceWindow * 1000))ms")) → hold")
         return .hold(ticket: ticket)
     }
 
     private func timeout(_ press: HeldPress) {
         guard let index = held.firstIndex(where: { $0 === press }) else { return }
         held.remove(at: index)
-        if press.phase == .down && !press.ended { activePress[press.button] = .system }
+        if press.phase == .down && !press.ended {
+            holders[press.button, default: Holders()].system = true
+        } else if press.phase == .up {
+            holders[press.button]?.system = false
+            if holders[press.button]?.isEmpty == true { holders[press.button] = nil }
+        }
         onProbe?(String(format: "BUG-01 media %@ %@ no HID within %.0fms → reinject (%d event(s))",
                         press.button, press.phase.rawValue, holdWindow * 1000, press.tickets.count))
         press.tickets.forEach { onResolve?($0, .reinject) }
