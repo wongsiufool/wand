@@ -107,18 +107,42 @@ final class LaunchAtLoginController {
 
     /// Another Wand with this bundle identifier already runs (a login item racing a manual
     /// start, or the helper and SMAppService both firing): the newer one hands over and quits.
-    /// Returns true when this process should quit.
+    /// An older one that is itself quitting ("Quit & Reopen", an update restart) gets up to
+    /// 2 s to go first; the run loop keeps running meanwhile (R1). This process always takes
+    /// part, with its kernel start time, even when it is missing from LaunchServices' list
+    /// because the binary was run directly (R2). Returns true when this process should quit.
     static func handOverToRunningInstance() -> Bool {
         guard let id = Bundle.main.bundleIdentifier else { return false }
-        let me = ProcessInfo.processInfo.processIdentifier
-        let running = NSRunningApplication.runningApplications(withBundleIdentifier: id)
-        let instances = running.map {
-            SingleInstance.Instance(pid: $0.processIdentifier, launchDate: $0.launchDate?.timeIntervalSince1970 ?? 0)
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let me = SingleInstance.Instance(pid: pid, launchDate: ProcessStart.time(of: pid) ?? Date().timeIntervalSince1970)
+        let others: () -> [SingleInstance.Instance] = {
+            NSRunningApplication.runningApplications(withBundleIdentifier: id)
+                .filter { $0.processIdentifier != pid && !$0.isTerminated }
+                .map { app in
+                    SingleInstance.Instance(pid: app.processIdentifier,
+                                            launchDate: ProcessStart.time(of: app.processIdentifier)
+                                                ?? app.launchDate?.timeIntervalSince1970 ?? 0)
+                }
         }
-        guard SingleInstance.shouldQuit(me: me, running: instances),
-              let survivor = SingleInstance.survivor(instances) else { return false }
-        rmDebug("FEAT-03 another Wand (pid \(survivor.pid)) is already running; quitting this one")
-        running.first { $0.processIdentifier == survivor.pid }?.activate(options: [])
+        let decision = SingleInstance.resolve(me: me, others: others) { step in
+            RunLoop.current.run(until: Date().addingTimeInterval(step))
+        }
+        guard case .handOver(let survivor) = decision else { return false }
+        rmDebug("FEAT-03 another Wand (pid \(survivor)) is still running after the wait; quitting this one")
+        NSRunningApplication(processIdentifier: survivor)?.activate(options: [])
         return true
+    }
+}
+
+/// A process's start time from the kernel (seconds since 1970), or nil. Shared by the rcd
+/// holder check (PID reuse) and the single-instance check.
+enum ProcessStart {
+    static func time(of pid: pid_t) -> Double? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        let start = info.kp_proc.p_starttime
+        return Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000
     }
 }
