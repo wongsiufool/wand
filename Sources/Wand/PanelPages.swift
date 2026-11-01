@@ -119,10 +119,10 @@ final class PanelListView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         switch id {
         case "key": text = name(key)
         case "single": text = label.single
-        case "double": text = PanelKeyName.isLocked(key) ? "—" : (label.double ?? "—")
+        case "double": text = PanelKeyName.isLocked(key) || label.locked ? "—" : (label.double ?? "—")
         default:
             // FEAT-02: which layer the key's values come from in the edited profile.
-            if PanelKeyName.isLocked(key) {
+            if PanelKeyName.isLocked(key) || label.locked {
                 text = tr("list.fixed")
             } else if let id = manager.editingProfile, let profile = manager.configuration.app(id) {
                 text = label.marker == .overridden ? profile.name : tr("profile.inherited")
@@ -135,7 +135,7 @@ final class PanelListView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         field.font = .systemFont(ofSize: 12.5, weight: id == "key" ? .medium : .regular)
         let inherited = (id == "single" && label.singleInherited) || (id == "double" && label.doubleInherited)
         let secondary = (id == "profile" && label.marker != .overridden) || (id != "key" && text == "—")
-            || (id == "single" && label.isEmpty) || inherited
+            || (id == "single" && (label.isEmpty || label.locked)) || inherited
         field.textColor = secondary ? WandColors.secondaryText : .labelColor
         let cell = ListCellView()
         cell.restingColor = field.textColor ?? .labelColor
@@ -254,6 +254,8 @@ private func settingsSection(_ title: String, rows: [NSView]) -> [NSView] {
 final class PanelGeneralView: NSView {
     weak var manager: MenuBarManager? { didSet { refresh() } }
     var onReset: (() -> Void)?
+    /// FEAT-10: the volume keys' labels change in the diagram and the list.
+    var onVolumeKeysChanged: (() -> Void)?
 
     private let tapSwitch = NSSwitch()
     private let scrollSpeed = NSSegmentedControl(labels: [tr("settings.scroll.slow"), tr("settings.scroll.medium"), tr("settings.scroll.fast")],
@@ -261,6 +263,8 @@ final class PanelGeneralView: NSView {
     private let stepSlider = NSSlider(value: 20, minValue: WandTunables.dpadStepRange.lowerBound,
                                       maxValue: WandTunables.dpadStepRange.upperBound, target: nil, action: nil)
     private let stepValue = NSTextField(labelWithString: "20 pt")
+    private let volumeMapped = NSButton(radioButtonWithTitle: tr("settings.volume.mapped"), target: nil, action: nil)
+    private let volumeSystem = NSButton(radioButtonWithTitle: tr("settings.volume.system"), target: nil, action: nil)
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -280,6 +284,19 @@ final class PanelGeneralView: NSView {
         stepControl.spacing = 8
         let reset = NSButton(title: tr("settings.reset.button"), target: self, action: #selector(confirmReset))
         reset.bezelStyle = .rounded
+        // FEAT-10: what the remote's volume keys do (design: two radios with a detail line each).
+        volumeMapped.target = self
+        volumeMapped.action = #selector(volumeKeysChanged(_:))
+        volumeSystem.target = self
+        volumeSystem.action = #selector(volumeKeysChanged(_:))
+        let volumeChoice = NSStackView(views: [radioRow(volumeMapped, detail: tr("settings.volume.mapped.detail")),
+                                               radioRow(volumeSystem, detail: tr("settings.volume.system.detail"))])
+        volumeChoice.orientation = .vertical
+        volumeChoice.alignment = .leading
+        volumeChoice.spacing = 10
+        volumeChoice.setAccessibilityElement(true)
+        volumeChoice.setAccessibilityRole(.radioGroup)
+        volumeChoice.setAccessibilityLabel(tr("settings.volume"))
         // FEAT-01: "Repeat" follows the system key-repeat settings; this only points there.
         let keyboard = NSButton(title: tr("settings.repeat.button"), target: self, action: #selector(openKeyboardSettings))
         keyboard.bezelStyle = .rounded
@@ -293,6 +310,7 @@ final class PanelGeneralView: NSView {
             settingsRow(tr("settings.step"), tr("settings.step.detail"), control: stepControl),
             settingsRow(tr("settings.repeat"), tr("settings.repeat.detail"), control: keyboard),
         ])
+        views += settingsSection(tr("settings.volume"), rows: [volumeChoice])
         views += settingsSection(tr("settings.section.profiles"), rows: [
             settingsRow(tr("settings.reset"), tr("settings.reset.detail"), control: reset),
         ])
@@ -302,6 +320,7 @@ final class PanelGeneralView: NSView {
         stack.spacing = 10
         stack.setCustomSpacing(20, after: views[1])
         stack.setCustomSpacing(20, after: views[3])
+        stack.setCustomSpacing(20, after: views[5])
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         // The page is at most 640 wide; the trailing pin is weak so the cap never sizes the window.
@@ -325,6 +344,30 @@ final class PanelGeneralView: NSView {
         scrollSpeed.selectedSegment = ScrollSpeed.allCases.firstIndex(of: manager.scrollSpeed) ?? 1
         stepSlider.doubleValue = Double(manager.dpadStep)
         stepValue.stringValue = "\(Int(manager.dpadStep)) pt"
+        volumeMapped.state = manager.volumeKeys == .mappings ? .on : .off
+        volumeSystem.state = manager.volumeKeys == .system ? .on : .off
+    }
+
+    /// A radio button with its explanation underneath, indented to the title.
+    private func radioRow(_ radio: NSButton, detail: String) -> NSView {
+        radio.font = .systemFont(ofSize: 13)
+        let d = NSTextField(wrappingLabelWithString: detail)
+        d.font = .systemFont(ofSize: 11.5)
+        d.textColor = WandColors.secondaryText
+        let stack = NSStackView(views: [radio, d])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 2
+        stack.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
+        d.translatesAutoresizingMaskIntoConstraints = false
+        d.leadingAnchor.constraint(equalTo: stack.leadingAnchor, constant: 20).isActive = true
+        return stack
+    }
+
+    @objc private func volumeKeysChanged(_ sender: NSButton) {
+        manager?.setVolumeKeys(sender === volumeSystem ? .system : .mappings)
+        refresh()
+        onVolumeKeysChanged?()
     }
 
     @objc private func openKeyboardSettings() {

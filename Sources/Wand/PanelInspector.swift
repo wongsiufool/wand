@@ -29,6 +29,8 @@ extension MenuBarManager {
     /// What a key's label in the diagram and the list shows.
     func panelLabel(_ key: String) -> PanelDiagramView.Label {
         if PanelKeyName.isLocked(key) { return .init(single: tr("panel.select.fixed"), double: nil, isEmpty: false) }
+        // FEAT-10: the volume keys adjust the Mac in every profile; their mappings are kept.
+        if isVolumeLocked(key) { return .init(single: tr("panel.volume.system"), double: nil, isEmpty: false, locked: true) }
         let single = mapping(for: .button(key))
         // FEAT-01: a held click has no double click (constraint 1): it is kept but not shown.
         let blocked = ActionHold.blocksDoubleClick(singleMode: triggerMode(for: .button(key)), singleAction: single)
@@ -157,6 +159,18 @@ final class PanelInspectorViewController: NSViewController {
             stack.addArrangedSubview(infoBox(tr("inspector.select.locked")))
             return
         }
+        if manager.isVolumeLocked(key) {
+            // FEAT-10: an explanation and the way back; no picker.
+            let box = PanelGroupBox()
+            let inner = NSStackView(views: [label(tr("inspector.volume.locked"), size: 12, color: .secondaryLabelColor),
+                                            linkButton(tr("inspector.volume.useMappings"), action: #selector(useVolumeMappings))])
+            inner.orientation = .vertical
+            inner.alignment = .leading
+            inner.spacing = 8
+            box.setContent(inner)
+            stack.addArrangedSubview(box)
+            return
+        }
         stack.addArrangedSubview(group(.single, key: key, manager: manager))
         stack.addArrangedSubview(group(.double, key: key, manager: manager))
 
@@ -279,7 +293,8 @@ final class PanelInspectorViewController: NSViewController {
     /// Opens the action picker for a trigger of the shown key (also from the diagram and list:
     /// Space / Return there opens the click action's picker).
     func openPicker(_ trigger: PanelTrigger = .single) {
-        guard let manager = manager, let key = key, !PanelKeyName.isLocked(key), let anchor = actionButtons[trigger] else { return }
+        guard let manager = manager, let key = key, !PanelKeyName.isLocked(key), !manager.isVolumeLocked(key),
+              let anchor = actionButtons[trigger] else { return }
         let target = trigger.target(key)
         let name = tr(PanelKeyName.stringKey(for: key, outline: outline)) + " · " + tr(trigger == .single ? "trigger.single" : "trigger.double")
         // F4: below the button when 360 fit, else above, else left; never over the toolbar.
@@ -348,6 +363,13 @@ final class PanelInspectorViewController: NSViewController {
         manager.setMapping(.none, for: .doubleClick(key))
         manager.setTriggerMode(.tap, for: .button(key))
         manager.setTriggerMode(.tap, for: .doubleClick(key))
+        rebuild()
+        onChange?()
+    }
+
+    /// FEAT-10: "Use Mappings" from a locked volume key.
+    @objc private func useVolumeMappings() {
+        manager?.setVolumeKeys(.mappings)
         rebuild()
         onChange?()
     }

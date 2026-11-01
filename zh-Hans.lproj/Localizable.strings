@@ -444,3 +444,11 @@
 "profile.revertAll.title" = "还原「%1$@」的 %2$d 个覆盖？";
 "profile.revertAll.body" = "这些按键将重新继承全局映射。此操作不能撤销。";
 "profile.revertAll.confirm" = "还原";
+"settings.volume" = "遥控器音量键";
+"settings.volume.mapped" = "执行映射";
+"settings.volume.mapped.detail" = "音量 + / − 按「按键映射」里的设置执行，Mac 音量保持不变。";
+"settings.volume.system" = "调节 Mac 音量";
+"settings.volume.system.detail" = "音量 + / − 直接改系统音量，它们在各配置里的映射暂不生效。";
+"panel.volume.system" = "系统音量";
+"inspector.volume.locked" = "音量 + / − 现在直接调节 Mac 音量（通用 → 遥控器音量键），它们在各配置里的映射暂不生效，但会保留。";
+"inspector.volume.useMappings" = "改回执行映射";

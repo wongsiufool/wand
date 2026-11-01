@@ -70,6 +70,20 @@ public final class InputPipeline {
     private var swallowed: Set<DeviceButton> = []
     /// Who holds the select drag and the volume keys.
     private var holds = InputSharedHolds()
+
+    /// FEAT-10 (D8): the remote's volume keys adjust the Mac's volume instead of running their
+    /// mappings — no binding, no revert guard, their media events go to the system. Decided per
+    /// press, at its down:
+    /// - a press made while this is on is the system's to its release (switching back does not
+    ///   arm the guard mid-press, and its release triggers nothing);
+    /// - turning it on while a mapped press is held releases that key's guard at once (the
+    ///   press's later release does not release it twice); a hold binding of that press still
+    ///   ends at its release, as any press's does.
+    public var volumeKeysAdjustSystem = false {
+        didSet { if volumeKeysAdjustSystem != oldValue { volumeKeyModeChanged() } }
+    }
+    /// Volume presses made while `volumeKeysAdjustSystem` was on, until their release.
+    private var systemVolumePresses: Set<DeviceButton> = []
     /// Presses holding a hold binding (FEAT-01), until their release.
     private var activeHolds: [InputHoldID: InputBinding] = [:]
     /// Remotes between `connectionStarted(device:)` and `remoteDisconnected(device:)`.
@@ -147,6 +161,7 @@ public final class InputPipeline {
         arbiter.remoteDisconnected()
         connectFilters.removeAll()
         swallowed.removeAll()
+        systemVolumePresses.removeAll()
         holds.removeAll()
         releaseAllHolds()
         connectedDevices.removeAll()
@@ -209,7 +224,21 @@ public final class InputPipeline {
     /// as for `handleHID`.
     public func handleMediaKey(button: String, phase: InputPhase, isRepeat: Bool,
                                time: TimeInterval? = nil) -> InputMediaKeyArbiter.Verdict {
-        arbiter.handleMediaKey(button: button, phase: phase, isRepeat: isRepeat, time: eventTime(time))
+        // FEAT-10: volume media events are never intercepted while the keys adjust the Mac.
+        if volumeKeysAdjustSystem, Self.volumeDirection(button) != nil { return .pass }
+        return arbiter.handleMediaKey(button: button, phase: phase, isRepeat: isRepeat, time: eventTime(time))
+    }
+
+    private func volumeKeyModeChanged() {
+        onDebug?("FEAT-10 volume keys → \(volumeKeysAdjustSystem ? "Mac volume" : "mappings")")
+        resolver.cancelAll(reason: "volume key mode changed")
+        guard volumeKeysAdjustSystem else { return }
+        for button in ["volumeUp", "volumeDown"] {
+            guard let direction = Self.volumeDirection(button) else { continue }
+            var released = false
+            for device in holds.holders(of: button) where holds.release(button, device: device) { released = true }
+            if released { onVolumeKey?(direction, false) }
+        }
     }
 
     /// When an event happened: its own time, never later than now.
@@ -239,6 +268,10 @@ public final class InputPipeline {
                 onProbe?(String(format: "NEW-04 first press after connect NOT swallowed (policy %@): %@ from %@ (%.0fms after connect)",
                                 configuration.connectSwallow.isEnabled ? "on" : "off", button, source?.description ?? "?", since * 1000))
             }
+            if volumeKeysAdjustSystem, Self.volumeDirection(button) != nil {
+                systemVolumePresses.insert(key)
+                return
+            }
             if let direction = Self.volumeDirection(button), holds.press(button, device: event.device) {
                 onVolumeKey?(direction, true)
             }
@@ -257,6 +290,7 @@ public final class InputPipeline {
             }
         case .up:
             if swallowed.remove(key) != nil { return }
+            if systemVolumePresses.remove(key) != nil { return }
             if let direction = Self.volumeDirection(button), holds.release(button, device: event.device) {
                 onVolumeKey?(direction, false)
             }

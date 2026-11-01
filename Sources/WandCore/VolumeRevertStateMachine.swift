@@ -170,6 +170,15 @@ public final class VolumeRevertStateMachine {
         pending = nil
     }
 
+    /// FEAT-10: the volume-key mode changed. Drops every guard and the provisional change, and
+    /// takes `volume` (the device's level now, `nil` when unreadable) as the user's own — the
+    /// remote may have moved it on purpose in "adjust Mac volume", so it must not be reverted
+    /// to an older baseline by the next mapped press.
+    public func resetBaseline(volume: Float?) {
+        disarm()
+        if device != nil { settled = volume }
+    }
+
     /// The volume of `changedDevice` is now `volume`. Returns the write to perform, if any.
     public func volumeChanged(device changedDevice: VolumeDeviceID, volume: Float, muted isMuted: Bool) -> VolumeCommand? {
         expire()

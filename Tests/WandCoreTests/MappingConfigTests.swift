@@ -317,5 +317,9 @@ final class FactoryDefaultsTests: XCTestCase {
         XCTAssertEqual(t.scrollSpeed, .medium)
         XCTAssertEqual(t.dpadStep, 80)
         XCTAssertEqual(WandTunables.load(tapToClick: nil, scrollSpeed: "Fast", dpadStep: 1).dpadStep, 5)
+        // FEAT-10: the volume-key mode, default "mappings" (unknown values too).
+        XCTAssertEqual(WandTunables.factory.volumeKeys, .mappings)
+        XCTAssertEqual(WandTunables.load(tapToClick: nil, scrollSpeed: nil, dpadStep: nil, volumeKeys: "system").volumeKeys, .system)
+        XCTAssertEqual(WandTunables.load(tapToClick: nil, scrollSpeed: nil, dpadStep: nil, volumeKeys: "loud").volumeKeys, .mappings)
     }
 }

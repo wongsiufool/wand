@@ -444,3 +444,11 @@
 "profile.revertAll.title" = "Revert %2$d overrides in “%1$@”?";
 "profile.revertAll.body" = "These keys will inherit the global mappings again. This can’t be undone.";
 "profile.revertAll.confirm" = "Revert";
+"settings.volume" = "Remote Volume Buttons";
+"settings.volume.mapped" = "Use Mappings";
+"settings.volume.mapped.detail" = "Volume + / − run their mappings; the Mac’s volume stays as it is.";
+"settings.volume.system" = "Control Mac Volume";
+"settings.volume.system.detail" = "Volume + / − change the system volume; their mappings in every profile are paused.";
+"panel.volume.system" = "System Volume";
+"inspector.volume.locked" = "Volume + / − currently control the Mac’s volume (General → Remote Volume Buttons). Their mappings in every profile are paused but kept.";
+"inspector.volume.useMappings" = "Use Mappings Again";

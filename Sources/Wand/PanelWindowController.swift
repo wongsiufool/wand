@@ -109,6 +109,10 @@ final class PanelWindowController: NSWindowController, NSWindowDelegate, NSToolb
         }
         content.onOpenPairingGuide = { [weak manager] in manager?.showPairingGuide() }
         content.general.onReset = { [weak self] in self?.mappingsChanged() }
+        content.general.onVolumeKeysChanged = { [weak self] in
+            self?.mappingsChanged()
+            self?.inspector.rebuild()
+        }
         content.permissions.onOpenSetup = { [weak manager] in manager?.showOnboarding() }
         content.permissions.onRetry = { [weak manager] in manager?.onRetryEventTap?() }
         inspector.onChange = { [weak self] in self?.mappingsChanged() }
