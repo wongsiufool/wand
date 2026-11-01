@@ -190,7 +190,8 @@ class MenuBarManager {
 
     /// Shared cursor state (owned by the app delegate) so cursor-nudge actions stay consistent
     /// with the trackpad path — same clamping, same multi-display handling.
-    weak var cursorController: CursorController?
+    /// Runs mapped actions (synthetic keys, text, clicks, cursor nudges, opening apps).
+    var actionExecutor: ActionExecutor?
 
     /// Called (with a reason, for the log) after anything an action reads at execute time
     /// changes: mappings, their side-table data, reset, the dpad step. The input pipeline drops
@@ -533,189 +534,24 @@ class MenuBarManager {
 
     func getDoubleClickMapping(for button: String) -> RemoteAction { doubleClickMappings[button] ?? .none }
 
-    /// Post the given string as a single keyboard event via `keyboardSetUnicodeString`.
-    /// Works across terminals and most text fields; bypasses layout-specific key codes.
-    private func typeString(_ s: String) {
-        let utf16 = Array(s.utf16)
-        let count = utf16.count
-        guard count > 0 else { return }
-        utf16.withUnsafeBufferPointer { buffer in
-            guard let base = buffer.baseAddress else { return }
-            let src = CGEventSource(stateID: .hidSystemState)
-            let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true)
-            down?.keyboardSetUnicodeString(stringLength: count, unicodeString: base)
-            down?.post(tap: .cghidEventTap)
-            usleep(5000)
-            let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false)
-            up?.keyboardSetUnicodeString(stringLength: count, unicodeString: base)
-            up?.post(tap: .cghidEventTap)
-        }
-    }
-
-    func executeTextAction(for key: String) {
-        guard let spec = textActions[key] else { return }
-        typeString(spec.text + (spec.suffix == .space ? " " : ""))
-        if spec.suffix == .enter { DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in self?.sendKey(kVK_Return) } }
-    }
-
-    /// Launch the app bound to this input, or bring it to the front if it's already running.
-    func executeAppAction(for key: String) {
-        guard let bundleID = appActions[key] else { return }
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
-            rmDebug("⚠️ Open App: nothing installed for bundle id \(bundleID)")
-            return
-        }
-        let config = NSWorkspace.OpenConfiguration()
-        config.activates = true
-        NSWorkspace.shared.openApplication(at: url, configuration: config) { _, error in
-            if let error = error { rmDebug("⚠️ Open App failed for \(bundleID): \(error.localizedDescription)") }
-        }
-    }
-
     /// Execute a mapped action. `storageKey` resolves the data-backed actions — it's
     /// `MappingTarget.storageKey`, which the HID path already passes as its button name.
     /// Everything fires as a single tap; there is no press-and-hold anymore.
     func execute(_ action: RemoteAction, storageKey: String) {
-        switch action {
-        case .none:      break
-        // 第 1 类 · 功能键
-        case .enter:     sendKey(kVK_Return)
-        case .tab:       sendKey(kVK_Tab)
-        case .space:     sendKey(kVK_Space)
-        case .backspace: sendKey(kVK_Delete)         // 退格删除
-        case .delete:    sendKey(kVK_ForwardDelete)  // 向前删除
-        case .esc:       sendKey(kVK_Escape)
-        case .up:        sendKey(kVK_UpArrow)
-        case .down:      sendKey(kVK_DownArrow)
-        case .left:      sendKey(kVK_LeftArrow)
-        case .right:     sendKey(kVK_RightArrow)
-        case .leftCtrl:  sendModifierTap(kVK_Control,      flag: .maskControl)
-        case .rightCtrl: sendModifierTap(kVK_RightControl, flag: .maskControl)
-        case .leftCmd:   sendModifierTap(kVK_Command,      flag: .maskCommand)
-        case .rightCmd:  sendModifierTap(kVK_RightCommand, flag: .maskCommand)
-        case .leftOpt:   sendModifierTap(kVK_Option,       flag: .maskAlternate)
-        case .rightOpt:  sendModifierTap(kVK_RightOption,  flag: .maskAlternate)
-        case .leftShift: sendModifierTap(kVK_Shift,        flag: .maskShift)
-        case .rightShift: sendModifierTap(kVK_RightShift,  flag: .maskShift)
-        case .fn:        sendFnKeyTap()
-        case .leftClick: performClick()
-        case .rightClick: performRightClick()
-        case .cursorUp:    cursorController?.moveCursor(deltaX: 0, deltaY: -dpadStep)
-        case .cursorDown:  cursorController?.moveCursor(deltaX: 0, deltaY: dpadStep)
-        case .cursorLeft:  cursorController?.moveCursor(deltaX: -dpadStep, deltaY: 0)
-        case .cursorRight: cursorController?.moveCursor(deltaX: dpadStep, deltaY: 0)
-        case .pageUp:    sendKey(kVK_PageUp)
-        case .pageDown:  sendKey(kVK_PageDown)
-        // 第 2 类 · F 键
-        case .f1:  sendKey(kVK_F1);  case .f2:  sendKey(kVK_F2);  case .f3:  sendKey(kVK_F3)
-        case .f4:  sendKey(kVK_F4);  case .f5:  sendKey(kVK_F5);  case .f6:  sendKey(kVK_F6)
-        case .f7:  sendKey(kVK_F7);  case .f8:  sendKey(kVK_F8);  case .f9:  sendKey(kVK_F9)
-        case .f10: sendKey(kVK_F10); case .f11: sendKey(kVK_F11); case .f12: sendKey(kVK_F12)
-        // 第 3 类 · 组合键
-        case .cmdC:      sendKey(kVK_ANSI_C, flags: .maskCommand)
-        case .cmdV:      sendKey(kVK_ANSI_V, flags: .maskCommand)
-        case .cmdX:      sendKey(kVK_ANSI_X, flags: .maskCommand)
-        case .cmdZ:      sendKey(kVK_ANSI_Z, flags: .maskCommand)
-        case .cmdShiftZ: sendKey(kVK_ANSI_Z, flags: [.maskCommand, .maskShift])
-        case .cmdA:      sendKey(kVK_ANSI_A, flags: .maskCommand)
-        case .cmdS:      sendKey(kVK_ANSI_S, flags: .maskCommand)
-        case .cmdW:      sendKey(kVK_ANSI_W, flags: .maskCommand)
-        case .cmdF:      sendKey(kVK_ANSI_F, flags: .maskCommand)
-        case .ctrlC:     sendKey(kVK_ANSI_C, flags: .maskControl)
-        case .shiftTab:  sendKey(kVK_Tab, flags: .maskShift)
-        // Cmd+F1..F12（F 键 keyCode 乱序，取自 Carbon HIToolbox；纯 F 键走 .f1..f12）
-        case .cmdF1: sendKey(122, flags: .maskCommand)
-        case .cmdF2: sendKey(120, flags: .maskCommand)
-        case .cmdF3: sendKey(99, flags: .maskCommand)
-        case .cmdF4: sendKey(118, flags: .maskCommand)
-        case .cmdF5: sendKey(96, flags: .maskCommand)
-        case .cmdF6: sendKey(97, flags: .maskCommand)
-        case .cmdF7: sendKey(98, flags: .maskCommand)
-        case .cmdF8: sendKey(100, flags: .maskCommand)
-        case .cmdF9: sendKey(101, flags: .maskCommand)
-        case .cmdF10: sendKey(109, flags: .maskCommand)
-        case .cmdF11: sendKey(103, flags: .maskCommand)
-        case .cmdF12: sendKey(111, flags: .maskCommand)
-        case .learnedShortcut:
-            guard let shortcut = learnedShortcuts[storageKey] else { break }
-            // Fn is a modifier, not a regular key — keyDown/keyUp for kVK_Function is silently
-            // ignored by most apps, so a learned "Fn alone" must go through flagsChanged.
-            if Int(shortcut.keyCode) == kVK_Function && shortcut.cgFlags.subtracting(.maskSecondaryFn).isEmpty {
-                sendFnKeyTap()
-            } else {
-                sendKey(Int(shortcut.keyCode), flags: shortcut.cgFlags)
+        let shortcut = learnedShortcuts[storageKey].map {
+            ActionShortcut(keyCode: $0.keyCode, modifiers: ActionModifiers(rawValue: $0.flagsRawValue))
+        }
+        let text = textActions[storageKey].map { spec -> (String, ActionTextSuffix) in
+            switch spec.suffix {
+            case .none: return (spec.text, .none)
+            case .space: return (spec.text, .space)
+            case .enter: return (spec.text, .enter)
             }
-        // 特殊功能
-        case .customText: executeTextAction(for: storageKey)
-        case .openApp:    executeAppAction(for: storageKey)
         }
+        actionExecutor?.execute(action, context: ActionExecutor.Context(
+            shortcut: shortcut, text: text, appBundleID: appActions[storageKey], dpadStep: dpadStep))
     }
 
-    // Cursor position comes from CGEvent(source:nil) — already in Quartz coordinates, so no
-    // Cocoa→Quartz flip is needed. Flipping via NSScreen.main is wrong on multi-display setups:
-    // NSScreen.main is the key window's screen, not the Quartz-origin primary display.
-    private func performClick() {
-        let cgPos = CGEvent(source: nil)?.location ?? .zero
-
-        let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: cgPos, mouseButton: .left)
-        let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: cgPos, mouseButton: .left)
-        down?.post(tap: .cghidEventTap)
-        usleep(10000)
-        up?.post(tap: .cghidEventTap)
-    }
-
-    private func performRightClick() {
-        let cgPos = CGEvent(source: nil)?.location ?? .zero
-
-        let down = CGEvent(mouseEventSource: nil, mouseType: .rightMouseDown, mouseCursorPosition: cgPos, mouseButton: .right)
-        let up = CGEvent(mouseEventSource: nil, mouseType: .rightMouseUp, mouseCursorPosition: cgPos, mouseButton: .right)
-        down?.post(tap: .cghidEventTap)
-        usleep(10000)
-        up?.post(tap: .cghidEventTap)
-    }
-
-    private func sendKey(_ keyCode: Int, flags: CGEventFlags = []) {
-        let src = CGEventSource(stateID: .hidSystemState)
-        let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(keyCode), keyDown: true)
-        let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(keyCode), keyDown: false)
-        down?.flags = flags
-        up?.flags = flags
-        down?.post(tap: .cghidEventTap)
-        usleep(10000)
-        up?.post(tap: .cghidEventTap)
-    }
-
-    /// Tap a modifier key alone (e.g. Right Command) — used to trigger push-to-talk dictation.
-    private func sendModifierTap(_ keyCode: Int, flag: CGEventFlags) {
-        let src = CGEventSource(stateID: .hidSystemState)
-        let down = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(keyCode), keyDown: true)
-        down?.flags = flag
-        down?.post(tap: .cghidEventTap)
-        usleep(10000)
-        let up = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(keyCode), keyDown: false)
-        up?.flags = []
-        up?.post(tap: .cghidEventTap)
-    }
-
-    /// Tap the Fn/Globe key via flagsChanged events (macOS treats Fn as a modifier,
-    /// not a regular key, so keyDown/keyUp for kVK_Function is silently ignored).
-    private func sendFnKeyTap() {
-        let src = CGEventSource(stateID: .hidSystemState)
-        if let down = CGEvent(source: src) {
-            down.type = .flagsChanged
-            down.setIntegerValueField(.keyboardEventKeycode, value: Int64(kVK_Function))
-            down.flags = .maskSecondaryFn
-            down.post(tap: .cghidEventTap)
-        }
-        usleep(10000)
-        if let up = CGEvent(source: src) {
-            up.type = .flagsChanged
-            up.setIntegerValueField(.keyboardEventKeycode, value: Int64(kVK_Function))
-            up.flags = []
-            up.post(tap: .cghidEventTap)
-        }
-    }
-    
     @objc private func quitApp() {
         NSStatusBar.system.removeStatusItem(statusItem)
         NSApp.terminate(nil)
