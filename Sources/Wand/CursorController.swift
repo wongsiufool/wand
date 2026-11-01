@@ -9,7 +9,11 @@ import CoreGraphics
 import CoreFoundation
 import Foundation
 import AppKit
+import WandCore
 
+/// Cursor moves, scrolls and the single click implementation (BUG-07): the physical select
+/// key, trackpad taps and mapped clicks all come here. Main thread only; the events themselves
+/// are posted on the action executor's queue so they stay ordered with key actions (ARCH-05).
 class CursorController {
     private let sensitivity: CGFloat = 2.0
     private let acceleration: CGFloat = 1.2
@@ -21,10 +25,22 @@ class CursorController {
     }()
     private var lastPostedCursorPosition: CGPoint?
     private var lastPostedCursorPositionTime: Date = .distantPast
-    
+    private let executor: ActionExecutor
+    private let clock = SystemClock()
+    /// Click count run across clicks and select presses (BUG-07).
+    private var clickCounter = ActionClickCounter()
+    /// Click count of the select press in progress, carried by its drags and its up.
+    private var heldClickCount = 1
+    /// Whether the cursor moved while the select key was held (a drag ends the click run).
+    private var movedWhileHeld = false
+
     var isDragging: Bool = false
     var isClickActive: Bool = false
     
+    init(executor: ActionExecutor) {
+        self.executor = executor
+    }
+
     // MARK: - Helper Functions
     
     /// Active display bounds in the same global display coordinate space used by CGEvent.
@@ -118,52 +134,53 @@ class CursorController {
         }
         event.setIntegerValueField(.mouseEventDeltaX, value: Int64(scaledDeltaX.rounded()))
         event.setIntegerValueField(.mouseEventDeltaY, value: Int64(scaledDeltaY.rounded()))
-        event.post(tap: CGEventTapLocation.cghidEventTap)
+        if isDragging {
+            event.setIntegerValueField(.mouseEventClickState, value: Int64(heldClickCount))
+            movedWhileHeld = true
+        }
+        executor.post(prepared: [event])
         lastPostedCursorPosition = targetPosition
         lastPostedCursorPositionTime = Date()
 
         return (clampedX, clampedY)
     }
     
-    func performClick() {
-        let currentPosition = CGEvent(source: nil)?.location ?? .zero
-        
-        // Mouse down
-        guard let downEvent = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: currentPosition, mouseButton: .left) else {
-            return
-        }
-        downEvent.post(tap: CGEventTapLocation.cghidEventTap)
-        
-        // Small delay
-        usleep(10000) // 10ms
-        
-        // Mouse up
-        guard let upEvent = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: currentPosition, mouseButton: .left) else {
-            return
-        }
-        upEvent.post(tap: CGEventTapLocation.cghidEventTap)
+    // MARK: - Clicks (BUG-07)
+
+    /// The click count for a press here and now: continues a double / triple click within the
+    /// system double-click interval and a few points of the previous press.
+    private func registerPress(_ button: ActionMouseButton, at position: CGPoint) -> Int {
+        clickCounter.press(button, x: Double(position.x), y: Double(position.y),
+                           at: clock.now, interval: NSEvent.doubleClickInterval)
     }
-    
+
+    /// A complete click (trackpad tap, mapped "left / right click").
+    func performClick(_ button: ActionMouseButton = .left) {
+        let position = currentCursorPosition()
+        let count = registerPress(button, at: position)
+        executor.post(ActionSequence.click(button, count: count), at: position)
+    }
+
+    /// Select key pressed: button down, counted like a click so a quick double press is a
+    /// double click.
     func mouseDown() {
-        let currentPosition = CGEvent(source: nil)?.location ?? .zero
-        guard let event = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: currentPosition, mouseButton: .left) else {
-            return
-        }
-        event.post(tap: CGEventTapLocation.cghidEventTap)
+        let position = currentCursorPosition()
+        heldClickCount = registerPress(.left, at: position)
+        movedWhileHeld = false
+        executor.post([.mouse(button: .left, down: true, clickCount: heldClickCount)], at: position)
     }
-    
+
+    /// Select key released. A press that dragged ends the click run.
     func mouseUp() {
-        let currentPosition = CGEvent(source: nil)?.location ?? .zero
-        guard let event = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: currentPosition, mouseButton: .left) else {
-            return
-        }
-        event.post(tap: CGEventTapLocation.cghidEventTap)
+        executor.post([.mouse(button: .left, down: false, clickCount: heldClickCount)], at: currentCursorPosition())
+        if movedWhileHeld { clickCounter.reset() }
+        movedWhileHeld = false
     }
-    
+
     func scroll(deltaX: Int32, deltaY: Int32) {
         guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: deltaY, wheel2: deltaX, wheel3: 0) else {
             return
         }
-        event.post(tap: CGEventTapLocation.cghidEventTap)
+        executor.post(prepared: [event])
     }
 }

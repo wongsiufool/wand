@@ -20,6 +20,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var remoteInputHandler: RemoteInputHandler?
     private var mediaKeyInterceptor: MediaKeyInterceptor?
     private var touchHandler: TouchHandler?
+    private var actionExecutor: ActionExecutor?
     /// The remote's whole input path (HID + media-key tap), injected into both adapters.
     private var inputPipeline: InputPipeline?
     /// Remotes and their HID interfaces, from matching to the pipeline (WandCore).
@@ -69,7 +70,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         checkAccessibilityPermissions()
         
         // Initialize controllers
-        let cursorController = CursorController()
+        let executor = ActionExecutor()
+        actionExecutor = executor
+        let cursorController = CursorController(executor: executor)
+        executor.cursorController = cursorController
 
         let pipeline = InputPipeline(clock: SystemClock(), scheduler: InputMainQueueScheduler())
         pipeline.onProbe = { rmProbe($0) }
@@ -112,8 +116,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             lifecycle: lifecycle,
             resolveInterface: { [weak self] in self?.remoteDetector?.hidDevice(for: $0) }
         )
-        // Cursor-nudge actions (方向环默认) run through the same controller as the trackpad.
-        menuBarManager.cursorController = cursorController
+        // Mapped actions; cursor nudges (方向环默认) and clicks go through the same controller as
+        // the trackpad.
+        menuBarManager.actionExecutor = executor
         
         // Start touch handler for trackpad (before remote detection so we can wire the callback)
         touchHandler = TouchHandler(cursorController: cursorController)
@@ -186,6 +191,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Releases a drag in progress (mouseUp), hands held media keys back to the system and
         // closes every HID interface, before returning.
         deviceLifecycle?.shutdown()
+        actionExecutor?.drain()   // the drag's mouseUp is queued; post it before quitting
         VolumeRevertGuard.shared.disarm()
         remoteDetector?.stopDetection()
         touchHandler?.stop()

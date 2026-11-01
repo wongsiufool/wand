@@ -1,0 +1,202 @@
+//
+//  ActionExecutor.swift
+//  Wand
+//
+//  Executes mapped actions: synthetic keys, text, clicks, cursor nudges, opening apps
+//
+
+import AppKit
+import Carbon.HIToolbox
+import WandCore
+
+/// Runs mapped actions (ARCH-05 / ARCH-01 execution part). `ActionPlanner` (WandCore) expands
+/// an action into events; this class posts them as CGEvents on one serial queue, so the main
+/// thread never sleeps between a key's down and up, each action's events stay together and in
+/// order, and consecutive actions arrive in the order they were requested.
+///
+/// Called on the main thread (the keyboard-layout lookup uses TIS, which is main-thread only).
+final class ActionExecutor {
+    /// Data a data-backed action needs, read from the mapping store by the caller.
+    struct Context {
+        var shortcut: ActionShortcut?
+        var text: (String, ActionTextSuffix)?
+        var appBundleID: String?
+        var dpadStep: CGFloat
+    }
+
+    /// Every synthetic event Wand posts goes through this queue, in submission order.
+    private let queue = DispatchQueue(label: "com.wand.actions", qos: .userInteractive)
+    private let keyboardLayout = KeyboardLayoutResolver()
+    /// Clicks and cursor nudges go through the cursor controller (click count, cursor cache).
+    weak var cursorController: CursorController?
+
+    func execute(_ action: RemoteAction, context: Context) {
+        let command = ActionPlanner.command(for: action, resolver: keyboardLayout.resolver,
+                                            shortcut: context.shortcut, text: context.text)
+        switch command {
+        case .none:
+            break
+        case .events(let events):
+            post(events)
+        case let .text(events, dropped):
+            if dropped > 0 {
+                rmDebug("✂️ custom text longer than \(ActionTextChunker.maxCharacters) characters: \(dropped) dropped")
+            }
+            post(events)
+        case .click(let button):
+            cursorController?.performClick(button)
+        case let .moveCursor(dx, dy):
+            cursorController?.moveCursor(deltaX: CGFloat(dx) * context.dpadStep, deltaY: CGFloat(dy) * context.dpadStep)
+        case .openApp:
+            openApp(context.appBundleID)
+        }
+    }
+
+    /// Post `events` as one unit after everything queued before. Mouse events go to `position`
+    /// (Quartz coordinates), or to the current cursor location when nil.
+    func post(_ events: [ActionEvent], at position: CGPoint? = nil) {
+        guard !events.isEmpty else { return }
+        queue.async { Self.postNow(events, at: position) }
+    }
+
+    /// Post events built by the caller (cursor moves, scrolls) in the same order as actions.
+    func post(prepared events: [CGEvent]) {
+        queue.async { events.forEach { $0.post(tap: .cghidEventTap) } }
+    }
+
+    /// Block until everything queued so far has been posted (quit: release a drag first).
+    func drain() {
+        queue.sync {}
+    }
+
+    private static func postNow(_ events: [ActionEvent], at position: CGPoint?) {
+        let source = CGEventSource(stateID: .hidSystemState)
+        for event in events {
+            switch event {
+            case let .key(code, down, modifiers):
+                let e = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: down)
+                e?.flags = CGEventFlags(rawValue: modifiers.rawValue)
+                e?.post(tap: .cghidEventTap)
+            case let .flagsChanged(code, modifiers):
+                guard let e = CGEvent(source: source) else { continue }
+                e.type = .flagsChanged
+                e.setIntegerValueField(.keyboardEventKeycode, value: Int64(code))
+                e.flags = CGEventFlags(rawValue: modifiers.rawValue)
+                e.post(tap: .cghidEventTap)
+            case let .text(utf16, down):
+                let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
+                utf16.withUnsafeBufferPointer { buffer in
+                    guard let base = buffer.baseAddress else { return }
+                    e?.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: base)
+                }
+                e?.post(tap: .cghidEventTap)
+            case let .mouse(button, down, clickCount):
+                let location = position ?? CGEvent(source: nil)?.location ?? .zero
+                let type: CGEventType
+                switch (button, down) {
+                case (.left, true): type = .leftMouseDown
+                case (.left, false): type = .leftMouseUp
+                case (.right, true): type = .rightMouseDown
+                case (.right, false): type = .rightMouseUp
+                }
+                let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: location,
+                                mouseButton: button == .left ? .left : .right)
+                e?.setIntegerValueField(.mouseEventClickState, value: Int64(clickCount))
+                e?.post(tap: .cghidEventTap)
+            case .pause(let seconds):
+                usleep(useconds_t(seconds * 1_000_000))
+            }
+        }
+    }
+
+    /// Launch the app bound to this input, or bring it to the front if it's already running.
+    private func openApp(_ bundleID: String?) {
+        guard let bundleID = bundleID else { return }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+            rmDebug("⚠️ Open App: nothing installed for bundle id \(bundleID)")
+            return
+        }
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        NSWorkspace.shared.openApplication(at: url, configuration: config) { _, error in
+            if let error = error { rmDebug("⚠️ Open App failed for \(bundleID): \(error.localizedDescription)") }
+        }
+    }
+}
+
+/// Character → key code for preset shortcuts (BUG-03), from the current keyboard layout's
+/// 'uchr' data via `UCKeyTranslate`. Cached; rebuilt when the selected input source changes.
+/// Main thread only (TIS).
+final class KeyboardLayoutResolver {
+    private var cached: ActionKeyResolver?
+    private var observer: NSObjectProtocol?
+
+    init() {
+        observer = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.cached = nil
+        }
+    }
+
+    deinit {
+        if let observer = observer { DistributedNotificationCenter.default().removeObserver(observer) }
+    }
+
+    var resolver: ActionKeyResolver {
+        if let cached = cached { return cached }
+        let built = Self.build()
+        cached = built
+        return built
+    }
+
+    /// The current keyboard layout, then the ASCII-capable one. When an input method (Pinyin,
+    /// Kana, …) is the selected source, the ASCII-capable layout goes first: it is what the
+    /// input method's shortcuts follow.
+    private static func build() -> ActionKeyResolver {
+        let current = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue()
+        let ascii = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue()
+        let selected = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue()
+        let inputMethodActive = selected.flatMap { stringProperty($0, kTISPropertyInputSourceType) }
+            .map { $0 != (kTISTypeKeyboardLayout as String) } ?? false
+        let ordered = inputMethodActive ? [ascii, current] : [current, ascii]
+
+        var layouts: [ActionKeyLayout] = []
+        var ids: [String] = []
+        for source in ordered.compactMap({ $0 }) {
+            let id = stringProperty(source, kTISPropertyInputSourceID) ?? "?"
+            guard !ids.contains(id), let layout = layout(of: source) else { continue }
+            layouts.append(layout)
+            ids.append(id)
+        }
+        rmDebug("⌨️ shortcut layouts: \(ids.isEmpty ? "none (ANSI fallback)" : ids.joined(separator: " > "))"
+                + (inputMethodActive ? " (input method active)" : ""))
+        return ActionKeyResolver(layouts: layouts)
+    }
+
+    private static func stringProperty(_ source: TISInputSource, _ key: CFString) -> String? {
+        guard let raw = TISGetInputSourceProperty(source, key) else { return nil }
+        return Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
+    }
+
+    private static func layout(of source: TISInputSource) -> ActionKeyLayout? {
+        guard let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue()
+        guard let bytes = CFDataGetBytePtr(data) else { return nil }
+        let keyboardType = UInt32(LMGetKbdType())
+        return bytes.withMemoryRebound(to: UCKeyboardLayout.self, capacity: 1) { uchr in
+            ActionKeyLayout { code, state in
+                var deadKeyState: UInt32 = 0
+                var length = 0
+                var chars = [UniChar](repeating: 0, count: 4)
+                let modifiers: UInt32 = state == .command ? UInt32(cmdKey >> 8) & 0xFF : 0
+                let status = UCKeyTranslate(uchr, code, UInt16(kUCKeyActionDown), modifiers, keyboardType,
+                                            OptionBits(kUCKeyTranslateNoDeadKeysMask), &deadKeyState,
+                                            chars.count, &length, &chars)
+                guard status == noErr, length > 0 else { return nil }
+                return String(utf16CodeUnits: chars, count: length)
+            }
+        }
+    }
+}
