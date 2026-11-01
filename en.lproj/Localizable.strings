@@ -192,3 +192,25 @@
 "notify.lostAX" = "Wand lost Accessibility access";
 "notify.lostIM" = "Wand lost Input Monitoring access";
 "notify.body" = "Mappings are paused. Click the Wand menu bar icon to allow it again.";
+
+/* Panel: permission banner · shortcut learning · newline mode (design v2 ⑩ ⑪, FEAT-11) */
+"learn.waiting" = "Type a shortcut…";
+"learn.waiting.help" = "Press a key combination such as ⌘K, or press and release a single modifier to record it on its own.";
+"learn.holding" = "Press another key to record a combination, or release to record %@ alone. Holding a modifier never saves.";
+"learn.plus" = "+ …";
+"learn.saved" = "Saved: %@";
+"learn.cancelled" = "Cancelled — kept %@.";
+"learn.cancelledNone" = "Cancelled.";
+"learn.recordAgain" = "Record Again";
+"learn.escCancel" = "Esc to cancel";
+"learn.key.left" = "Left %@";
+"learn.key.right" = "Right %@";
+"panel.perm.ax.title" = "Accessibility access is off";
+"panel.perm.ax.body" = "Wand can’t send keystrokes or move the pointer, so no mappings work.";
+"panel.perm.im.title" = "Input Monitoring is off";
+"panel.perm.im.body" = "The remote’s volume and play buttons also trigger the system’s default actions.";
+"panel.perm.both.title" = "Accessibility and Input Monitoring are off";
+"alert.text.newline.return" = "Newlines: Return";
+"alert.text.newline.shiftReturn" = "Newlines: Shift+Return (chat apps won’t send each line)";
+"alert.app.loading" = "Loading apps…";
+"panel.perm.separator" = ": ";

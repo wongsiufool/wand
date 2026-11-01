@@ -202,15 +202,15 @@ enum ScrollSpeed: String, CaseIterable {
 class MenuBarManager {
     
     private let statusItem: NSStatusItem
-    private let appStatus: AppStatus
+    /// What the menu, the onboarding window and the panel's permission banner show.
+    let appStatus: AppStatus
     /// Menu bar icon and menu (design v2 ⑨ / ⑪).
     private var statusMenu: StatusMenuController?
     private var remotePanelController: RemotePanelController?
     private var pairingGuideController: PairingGuideController?
     private var onboardingController: OnboardingWindowController?
 
-    /// Onboarding hooks into the permission monitor (set by the app delegate).
-    var onSamplePermissions: (() -> Void)?
+    /// "Try Again" in the onboarding window (set by the app delegate).
     var onRetryEventTap: (() -> Void)?
     private(set) var isConnected = false
     private(set) var remoteModel: AppleRemoteModel = .unknown
@@ -326,7 +326,6 @@ class MenuBarManager {
     func showOnboarding() {
         if onboardingController == nil {
             let controller = OnboardingWindowController(status: appStatus)
-            controller.onSampleNow = { [weak self] in self?.onSamplePermissions?() }
             controller.onRetryEventTap = { [weak self] in self?.onRetryEventTap?() }
             controller.onOpenPairingGuide = { [weak self] in self?.showPairingGuide() }
             onboardingController = controller

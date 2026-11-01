@@ -192,3 +192,25 @@
 "notify.lostAX" = "Wand 失去了辅助功能权限";
 "notify.lostIM" = "Wand 失去了输入监控权限";
 "notify.body" = "映射暂不生效。点按菜单栏里的 Wand 图标重新授权。";
+
+/* 面板：权限提示条 · 学习快捷键 · 换行方式（设计稿 v2 ⑩ ⑪，FEAT-11） */
+"learn.waiting" = "按下快捷键…";
+"learn.waiting.help" = "按「修饰键 + 键」录制组合，如 ⌘K；单独按下再松开一个修饰键，只录这个修饰键。";
+"learn.holding" = "再按一个键录成组合；直接松开则录为「%@」。只按住修饰键不会保存。";
+"learn.plus" = "＋ …";
+"learn.saved" = "已保存：%@";
+"learn.cancelled" = "已取消，保留原来的快捷键 %@。";
+"learn.cancelledNone" = "已取消。";
+"learn.recordAgain" = "重新录制";
+"learn.escCancel" = "Esc 取消";
+"learn.key.left" = "左 %@";
+"learn.key.right" = "右 %@";
+"panel.perm.ax.title" = "辅助功能未授权";
+"panel.perm.ax.body" = "Wand 现在无法发送按键或移动光标，所有映射暂不生效。";
+"panel.perm.im.title" = "输入监控未授权";
+"panel.perm.im.body" = "遥控器的音量键、播放键会同时触发系统默认行为。";
+"panel.perm.both.title" = "辅助功能和输入监控未授权";
+"alert.text.newline.return" = "换行时发送回车";
+"alert.text.newline.shiftReturn" = "换行时发送 Shift+回车（聊天应用里不会把消息拆开发出）";
+"alert.app.loading" = "正在读取应用列表…";
+"panel.perm.separator" = "：";

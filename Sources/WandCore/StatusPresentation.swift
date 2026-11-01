@@ -269,3 +269,29 @@ public struct OnboardingChecklist: Equatable {
         footer = !(ax && im == .granted) ? .requiredMissing : (tap ? .allDone : .requiredDoneTapPending)
     }
 }
+
+// MARK: - Panel permission banner (⑪ PanelPerm)
+
+/// Which banner the panel shows above the remote picture; `.none` hides it.
+public enum PermissionBanner: Equatable {
+    case none, accessibility, inputMonitoring, both
+
+    public init(_ status: PermissionStatus?) {
+        let prompts = PermissionPrompt.prompts(for: status)
+        switch (prompts.contains(.accessibility), prompts.contains(.inputMonitoring)) {
+        case (true, true): self = .both
+        case (true, false): self = .accessibility
+        case (false, true): self = .inputMonitoring
+        case (false, false): self = .none
+        }
+    }
+
+    /// The pane its button opens: Accessibility whenever that one is missing.
+    public var settingsPane: PermissionPrompt? {
+        switch self {
+        case .none: return nil
+        case .accessibility, .both: return .accessibility
+        case .inputMonitoring: return .inputMonitoring
+        }
+    }
+}

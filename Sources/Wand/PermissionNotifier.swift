@@ -13,10 +13,26 @@ import WandCore
 /// bar dot and one notification ("Wand lost Accessibility access") say so. If the user has
 /// declined notifications this stays silent.
 enum PermissionNotifier {
+    /// UNUserNotificationCenter needs a real app bundle (a bare ./Wand would crash).
+    private static var isAppBundle: Bool {
+        Bundle.main.bundleIdentifier != nil && Bundle.main.bundleURL.pathExtension == "app"
+    }
+
+    /// Ask once, up front (when the onboarding window appears), rather than at the moment a
+    /// permission is lost. The user can change it later in System Settings.
+    static func requestAuthorizationIfNeeded() {
+        guard isAppBundle else { return }
+        if #available(macOS 10.14, *) {
+            let center = UNUserNotificationCenter.current()
+            center.getNotificationSettings { settings in
+                guard settings.authorizationStatus == .notDetermined else { return }
+                center.requestAuthorization(options: [.alert]) { _, _ in }
+            }
+        }
+    }
+
     static func notifyRevoked(_ prompts: [PermissionPrompt]) {
-        guard !prompts.isEmpty,
-              // UNUserNotificationCenter needs a real app bundle (a bare ./Wand would crash).
-              Bundle.main.bundleIdentifier != nil, Bundle.main.bundleURL.pathExtension == "app" else { return }
+        guard !prompts.isEmpty, isAppBundle else { return }
         if #available(macOS 10.14, *) {
             let center = UNUserNotificationCenter.current()
             center.requestAuthorization(options: [.alert]) { granted, _ in

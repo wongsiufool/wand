@@ -8,9 +8,10 @@
 import AppKit
 import WandCore
 
-/// 640 × 680, not resizable. Every row follows `AppStatus` live; while the window is open
-/// `onSampleNow` is called every second so a permission granted in System Settings shows up
-/// at once. Opens on first launch and from the menu's "Pairing Guide…".
+/// 640 × 680, not resizable. Every row follows `AppStatus` live (the permission monitor samples
+/// every second). Opens on first launch and from the menu's "Pairing Guide…"; asks for
+/// notification permission the first time it appears, so a later "permission lost" notice can
+/// be shown.
 final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     static let size = NSSize(width: 640, height: 680)
     /// UserDefaults flag: the window has been shown once (first-launch auto-open).
@@ -18,11 +19,8 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
 
     private let status: AppStatus
     private let content = OnboardingContentView()
-    private var timer: Timer?
     private var shownChecklist: OnboardingChecklist?
 
-    /// Re-check permissions now (no retries); called every second while the window is open.
-    var onSampleNow: (() -> Void)?
     /// "Try Again" on the event tap.
     var onRetryEventTap: (() -> Void)?
     var onOpenPairingGuide: (() -> Void)?
@@ -59,15 +57,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
-        timer?.invalidate()
-        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.onSampleNow?() }
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        timer?.invalidate()
-        timer = nil
+        PermissionNotifier.requestAuthorizationIfNeeded()
     }
 
     @objc private func refresh() {

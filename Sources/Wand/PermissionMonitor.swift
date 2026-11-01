@@ -16,11 +16,17 @@ extension Notification.Name {
 }
 
 /// BUG-10: samples Accessibility, Input Monitoring, the media-key tap and the HID manager
-/// every 5 s and on wake, reports changes (log, `onChange`, notification) and retries a hook
-/// that is down, so a permission granted while Wand runs takes effect without a restart.
-/// Main thread only.
+/// every second and on wake, reports changes (log, `onChange`, notification) and retries a hook
+/// that is down at most every 5 s, so a permission granted while Wand runs takes effect without
+/// a restart and the menu / panel / onboarding show it within a second. Main thread only.
 final class PermissionMonitor {
-    static let interval: TimeInterval = 5
+    /// Sampling is cheap (two TCC queries and a tap flag), so it runs every second.
+    static let interval: TimeInterval = 1
+    /// Retries (re-creating the tap, probing HID) are spaced further apart.
+    static let retryInterval: TimeInterval = 5
+
+    private enum RetryPolicy { case throttled, now, never }
+    private var lastRetry: TimeInterval = -.infinity
 
     /// Called with every status change (the menu / panel / onboarding will show it).
     var onChange: ((PermissionStatus) -> Void)?
@@ -67,19 +73,22 @@ final class PermissionMonitor {
         }
     }
 
-    /// Sample now. `retry: false` only reports (the onboarding window polls every second
-    /// without speeding up the 5 s retries).
+    /// Sample now; `retry: true` also retries a hook that is down right away ("Try Again").
     func sampleNow(retry: Bool) {
-        sample(retry: retry)
+        sample(retry ? .now : .never)
     }
 
-    private func sample(retry: Bool = true) {
+    private func sample(_ policy: RetryPolicy = .throttled) {
+        let uptime = ProcessInfo.processInfo.systemUptime
+        let retry = policy == .now || (policy == .throttled && uptime - lastRetry >= Self.retryInterval)
         let inputMonitoring = Self.inputMonitoringAccess()
         // HID delivery stops when Input Monitoring is withdrawn; re-open once it is back.
         if inputMonitoring == .denied { hidOpen = false }
         let current = PermissionStatus(accessibility: AXIsProcessTrusted(), inputMonitoring: inputMonitoring,
                                        eventTapRunning: interceptor.isRunning, hidOpen: hidOpen)
-        for action in logic.sample(current) {
+        let actions = logic.sample(current)
+        if retry && actions.contains(where: { $0 == .retryEventTap || $0 == .retryHID }) { lastRetry = uptime }
+        for action in actions {
             switch action {
             case .statusChanged(let status):
                 self.status = status

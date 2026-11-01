@@ -33,7 +33,10 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
     private let connectionLabel = NSTextField(labelWithString: "")
     private let modelLabel = NSTextField(labelWithString: "")
     private let accessibilityButton = NSButton(title: "", target: nil, action: nil)
-    private var permissionTimer: Timer?
+    /// ⑪ PanelPerm: orange banner above the remote while a permission is missing.
+    private let permissionBanner = PermissionBannerView()
+    private var canvasTopPlain: NSLayoutConstraint?
+    private var canvasTopBelowBanner: NSLayoutConstraint?
     private let selectionLabel = NSTextField(labelWithString: "")
     private let selectionBG = RoundedBackgroundView()
     private let mappingButton = NSButton(title: "", target: nil, action: nil)
@@ -49,6 +52,13 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
     private let tapToggle = NSButton(checkboxWithTitle: tr("panel.tapToClick"), target: nil, action: nil)
     private let accessorySettingsButton = NSButton(title: tr("panel.accessibilitySettings"), target: nil, action: nil)
     private var learningMonitor: Any?
+    /// ⑩ Learn: the recording field under the action button and its state.
+    private let learnFieldView = ShortcutFieldView()
+    private var learnField = ShortcutLearnField()
+    private var learnFieldCaps: [String] = []
+    private var learnFieldLabel = ""
+    private var helpBelowField: NSLayoutConstraint?
+    private var helpBelowButton: NSLayoutConstraint?
     private var selection: PanelSelection = .button("siri")
 
     init(manager: MenuBarManager) {
@@ -68,15 +78,14 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
         updateConnectionStatus(manager.isConnected)
         updateRemoteModel(manager.remoteModel)
         updateAccessibilityStatus()
-        startPermissionTimer()
+        // Permissions are sampled every second by the permission monitor; follow its status.
+        NotificationCenter.default.addObserver(self, selector: #selector(appStatusChanged),
+                                               name: AppStatus.didChange, object: manager.appStatus)
         select(.button("siri"))
     }
 
-    private func startPermissionTimer() {
-        guard permissionTimer == nil else { return }
-        permissionTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            self?.updateAccessibilityStatus()
-        }
+    @objc private func appStatusChanged() {
+        updateAccessibilityStatus()
     }
 
     required init?(coder: NSCoder) { nil }
@@ -86,7 +95,7 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
         window?.center()
         window?.makeKeyAndOrderFront(sender)
         NSApp.activate(ignoringOtherApps: true)
-        startPermissionTimer()   // windowWillClose stops it; restart on reopen
+        updateAccessibilityStatus()
         canvas.refreshLabels()
     }
 
@@ -126,6 +135,10 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
         accessibilityButton.imagePosition = .imageLeading
         accessibilityButton.translatesAutoresizingMaskIntoConstraints = false
         header.addSubview(accessibilityButton)
+
+        permissionBanner.translatesAutoresizingMaskIntoConstraints = false
+        permissionBanner.isHidden = true
+        content.addSubview(permissionBanner)
 
         canvas.manager = manager
         canvas.translatesAutoresizingMaskIntoConstraints = false
@@ -177,6 +190,11 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
         mappingButton.controlSize = .large
         mappingButton.translatesAutoresizingMaskIntoConstraints = false
         inspector.addSubview(mappingButton)
+
+        learnFieldView.translatesAutoresizingMaskIntoConstraints = false
+        learnFieldView.isHidden = true
+        learnFieldView.onRecordAgain = { [weak self] in self?.startLearning() }
+        inspector.addSubview(learnFieldView)
 
         helpLabel.textColor = .secondaryLabelColor
         helpLabel.font = .systemFont(ofSize: 12)
@@ -257,15 +275,19 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
             connectionDot.widthAnchor.constraint(equalToConstant: 12),
             connectionDot.heightAnchor.constraint(equalToConstant: 12),
 
+            permissionBanner.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
+            permissionBanner.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -28),
+            permissionBanner.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 2),
+            permissionBanner.heightAnchor.constraint(equalToConstant: 38),
+
             canvas.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
-            canvas.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
             canvas.bottomAnchor.constraint(equalTo: tapToggle.topAnchor, constant: -12),
             canvas.widthAnchor.constraint(equalTo: content.widthAnchor, multiplier: 0.64),
 
             inspector.leadingAnchor.constraint(equalTo: canvas.trailingAnchor, constant: 18),
             inspector.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -28),
             inspector.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 96),
-            inspector.heightAnchor.constraint(equalToConstant: 420),
+            inspector.heightAnchor.constraint(equalToConstant: 460),
             inspectorTitle.leadingAnchor.constraint(equalTo: inspector.leadingAnchor, constant: 26),
             inspectorTitle.topAnchor.constraint(equalTo: inspector.topAnchor, constant: 26),
             currentCaption.leadingAnchor.constraint(equalTo: inspectorTitle.leadingAnchor),
@@ -287,7 +309,10 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
             mappingButton.topAnchor.constraint(equalTo: mappingCaption.bottomAnchor, constant: 9),
             helpLabel.leadingAnchor.constraint(equalTo: inspectorTitle.leadingAnchor),
             helpLabel.trailingAnchor.constraint(equalTo: inspector.trailingAnchor, constant: -26),
-            helpLabel.topAnchor.constraint(equalTo: mappingButton.bottomAnchor, constant: 16),
+            learnFieldView.leadingAnchor.constraint(equalTo: inspectorTitle.leadingAnchor),
+            learnFieldView.topAnchor.constraint(equalTo: mappingButton.bottomAnchor, constant: 12),
+            learnFieldView.widthAnchor.constraint(equalToConstant: ShortcutFieldView.size.width),
+            learnFieldView.heightAnchor.constraint(equalToConstant: ShortcutFieldView.size.height),
             learnButton.leadingAnchor.constraint(equalTo: inspectorTitle.leadingAnchor),
             learnButton.topAnchor.constraint(equalTo: helpLabel.bottomAnchor, constant: 22),
             textButton.leadingAnchor.constraint(equalTo: learnButton.trailingAnchor, constant: 10),
@@ -316,6 +341,14 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
             accessorySettingsButton.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
             accessorySettingsButton.centerYAnchor.constraint(equalTo: done.centerYAnchor),
         ])
+        // The canvas moves down while the banner shows; the help text moves below the
+        // recording field while it shows.
+        canvasTopPlain = canvas.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8)
+        canvasTopBelowBanner = canvas.topAnchor.constraint(equalTo: permissionBanner.bottomAnchor, constant: 8)
+        helpBelowButton = helpLabel.topAnchor.constraint(equalTo: mappingButton.bottomAnchor, constant: 16)
+        helpBelowField = helpLabel.topAnchor.constraint(equalTo: learnFieldView.bottomAnchor, constant: 10)
+        canvasTopPlain?.isActive = true
+        helpBelowButton?.isActive = true
     }
 
     func updateConnectionStatus(_ connected: Bool) {
@@ -330,7 +363,11 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
     }
 
     private func updateAccessibilityStatus() {
-        let trusted = AXIsProcessTrusted()
+        let status = manager?.appStatus.permission
+        let showsBanner = permissionBanner.show(PermissionBanner(status))
+        canvasTopPlain?.isActive = !showsBanner
+        canvasTopBelowBanner?.isActive = showsBanner
+        let trusted = status?.accessibility ?? AXIsProcessTrusted()
         accessibilityButton.title = trusted ? tr("panel.ax.granted") : tr("panel.ax.denied")
         accessibilityButton.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)
         accessibilityButton.contentTintColor = trusted ? .systemGreen : .systemRed
@@ -362,9 +399,9 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
     private func select(_ newSelection: PanelSelection) {
         // Switching targets mid-learning would capture the shortcut for the OLD target —
         // treat a selection change as an implicit cancel.
-        if learningMonitor != nil { stopLearning() }
-
         let selectionChanged = (selection != newSelection)
+        if learningMonitor != nil { cancelLearning() }
+        if selectionChanged { hideLearnField() }
         selection = newSelection
         guard let manager else { return }
 
@@ -375,9 +412,11 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
         switch newSelection {
         case .button(let key):
             selectionLabel.stringValue = "   \(RemoteCanvasView.buttonName(key))"
-            helpLabel.stringValue = locked
-                ? tr("panel.help.selectLocked")
-                : tr("panel.help.button")
+            if learnField.phase == .hidden {
+                helpLabel.stringValue = locked
+                    ? tr("panel.help.selectLocked")
+                    : tr("panel.help.button")
+            }
             // Coming from another key, start on 单击 — otherwise the segment silently carries
             // over and edits land on the new key's DOUBLE-click target. Not reset when the
             // selection is unchanged (clickModeChanged() re-enters here to refresh the menu).
@@ -467,8 +506,11 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
         stopLearning()
         let target = currentTarget
         learnButton.title = tr("panel.learnButton.active")
-        helpLabel.stringValue = tr("panel.help.learning")
         window?.makeKey()
+        learnFieldLabel = manager?.learnedShortcut(for: target)?.label ?? ""
+        learnField.start()
+        learnFieldCaps = []
+        renderLearnField()
         // NEW-11: the recorder decides when a shortcut is complete — not the first modifier.
         let recorder = ShortcutRecorder()
         learningMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
@@ -477,21 +519,102 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
             let input: ShortcutRecorder.Event = event.type == .keyDown
                 ? .keyDown(keyCode: event.keyCode, modifiers: modifiers, isRepeat: event.isARepeat)
                 : .flagsChanged(keyCode: event.keyCode, modifiers: modifiers)
-            switch recorder.handle(input) {
+            if event.type == .flagsChanged { self.learnField.flagsChanged(keyCode: event.keyCode, modifiers: modifiers) }
+            let outcome = recorder.handle(input)
+            switch outcome {
             case .pending:
+                self.renderLearnField()
                 return nil
             case .cancelled:
+                self.learnField.finish(outcome)
+                self.learnFieldCaps = self.learnFieldLabel.isEmpty ? [] : [self.learnFieldLabel]
                 self.stopLearning()
                 self.select(self.selection)
+                self.renderLearnField()
                 return nil
             case .recorded(let recorded):
-                self.manager?.setLearnedShortcut(Self.learnedShortcut(recorded, event: event), for: target)
+                let shortcut = Self.learnedShortcut(recorded, event: event)
+                self.manager?.setLearnedShortcut(shortcut, for: target)
+                self.learnField.finish(outcome)
+                self.learnFieldCaps = Self.keyCaps(recorded, event: event)
+                self.learnFieldLabel = shortcut.label
                 self.stopLearning()
                 self.select(self.selection)
+                self.renderLearnField()
                 self.canvas.refreshLabels()
                 return nil
             }
         }
+    }
+
+    /// Esc, another key selected, or the panel losing focus: nothing is saved (design v2 ⑩).
+    private func cancelLearning() {
+        guard learningMonitor != nil else { return }
+        learnField.finish(.cancelled)
+        learnFieldCaps = learnFieldLabel.isEmpty ? [] : [learnFieldLabel]
+        stopLearning()
+        renderLearnField()
+    }
+
+    private func hideLearnField() {
+        learnField.reset()
+        renderLearnField()
+    }
+
+    /// The recording field and the help text under it, for the current `learnField` phase.
+    private func renderLearnField() {
+        let phase = learnField.phase
+        let visible = phase != .hidden
+        learnFieldView.isHidden = !visible
+        helpBelowButton?.isActive = !visible
+        helpBelowField?.isActive = visible
+        helpLabel.textColor = phase == .saved ? .systemGreen : .secondaryLabelColor
+        switch phase {
+        case .hidden:
+            return
+        case .waiting:
+            learnFieldView.render(phase, caps: [], text: tr("learn.waiting"))
+            helpLabel.stringValue = tr("learn.waiting.help")
+        case .holding:
+            learnFieldView.render(phase, caps: learnField.heldKeys.map(Self.heldKeyCap), text: tr("learn.plus"))
+            let first = learnField.heldKeys.first.flatMap { Self.specialKeyNames[$0] } ?? ""
+            helpLabel.stringValue = String(format: tr("learn.holding"), first)
+        case .saved:
+            learnFieldView.render(phase, caps: learnFieldCaps, text: "")
+            helpLabel.stringValue = String(format: tr("learn.saved"), learnFieldLabel)
+        case .cancelled:
+            learnFieldView.render(phase, caps: learnFieldCaps, text: "")
+            helpLabel.stringValue = learnFieldLabel.isEmpty
+                ? tr("learn.cancelledNone") : String(format: tr("learn.cancelled"), learnFieldLabel)
+        }
+    }
+
+    /// A held modifier as a key cap: "Left ⌘", "Right ⇧", "Fn".
+    private static func heldKeyCap(_ keyCode: UInt16) -> String {
+        let symbol: String
+        switch ShortcutKeyCode.modifier(of: keyCode) {
+        case .some(.command): symbol = "⌘"
+        case .some(.shift): symbol = "⇧"
+        case .some(.option): symbol = "⌥"
+        case .some(.control): symbol = "⌃"
+        default: return "Fn"
+        }
+        let right: Set<UInt16> = [ShortcutKeyCode.rightCommand, ShortcutKeyCode.rightShift,
+                                  ShortcutKeyCode.rightOption, ShortcutKeyCode.rightControl]
+        return String(format: tr(right.contains(keyCode) ? "learn.key.right" : "learn.key.left"), symbol)
+    }
+
+    /// Key caps of a recorded shortcut: one per modifier plus the key, or the lone modifier.
+    private static func keyCaps(_ shortcut: ShortcutRecorder.Shortcut, event: NSEvent) -> [String] {
+        if shortcut.isModifierOnly { return [heldKeyCap(shortcut.keyCode)] }
+        var caps: [String] = []
+        if shortcut.modifiers.contains(.control) { caps.append("⌃") }
+        if shortcut.modifiers.contains(.option) { caps.append("⌥") }
+        if shortcut.modifiers.contains(.shift) { caps.append("⇧") }
+        if shortcut.modifiers.contains(.command) { caps.append("⌘") }
+        if shortcut.modifiers.contains(.function) { caps.append("Fn") }
+        caps.append(specialKeyNames[shortcut.keyCode] ?? event.charactersIgnoringModifiers?.uppercased() ?? "Key \(shortcut.keyCode)")
+        return caps
     }
 
     @objc private func configureTextAction() {
@@ -502,23 +625,39 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
         alert.informativeText = tr("alert.text.message")
         alert.addButton(withTitle: tr("alert.save"))
         alert.addButton(withTitle: tr("alert.cancel"))
-        let field = NSTextField(string: manager.textAction(for: target)?.text ?? "")
-        field.placeholderString = "/compact"
+        // Multi-line, so text with line breaks can be entered (FEAT-11: how they are typed).
+        let current = manager.textAction(for: target)
+        let scroll = NSTextView.scrollableTextView()
+        scroll.borderType = .bezelBorder
+        scroll.frame = NSRect(x: 0, y: 0, width: 360, height: 80)
+        let field = scroll.documentView as! NSTextView
+        field.string = current?.text ?? ""
+        field.font = .systemFont(ofSize: 13)
+        field.isRichText = false
+        field.isAutomaticQuoteSubstitutionEnabled = false
+        field.isAutomaticDashSubstitutionEnabled = false
+        field.isAutomaticTextReplacementEnabled = false
         let suffix = NSPopUpButton()
         suffix.addItems(withTitles: [tr("alert.text.suffix.none"), tr("alert.text.suffix.space"), tr("alert.text.suffix.enter")])
-        if let current = manager.textAction(for: target) {
+        if let current = current {
             suffix.selectItem(at: current.suffix == .none ? 0 : current.suffix == .space ? 1 : 2)
         }
-        let stack = NSStackView(views: [field, suffix])
-        stack.orientation = .vertical; stack.spacing = 10
-        stack.frame = NSRect(x: 0, y: 0, width: 360, height: 62)
+        let newline = NSPopUpButton()
+        newline.addItems(withTitles: [tr("alert.text.newline.return"), tr("alert.text.newline.shiftReturn")])
+        newline.selectItem(at: current?.newlineMode == .shiftReturn ? 1 : 0)
+        let stack = NSStackView(views: [scroll, suffix, newline])
+        stack.orientation = .vertical; stack.spacing = 10; stack.alignment = .leading
+        scroll.widthAnchor.constraint(equalToConstant: 360).isActive = true
+        scroll.heightAnchor.constraint(equalToConstant: 80).isActive = true
+        stack.frame = NSRect(x: 0, y: 0, width: 360, height: 152)
         alert.accessoryView = stack
-        window?.makeFirstResponder(field)
+        alert.window.initialFirstResponder = field
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let value = field.stringValue
+        let value = field.string
         guard !value.isEmpty else { return }
         let ending: TextActionSuffix = suffix.indexOfSelectedItem == 1 ? .space : suffix.indexOfSelectedItem == 2 ? .enter : .none
-        manager.setTextAction(TextActionSpec(text: value, suffix: ending), for: target)
+        let mode: TextNewlineMode = newline.indexOfSelectedItem == 1 ? .shiftReturn : .return
+        manager.setTextAction(TextActionSpec(text: value, suffix: ending, newlineMode: mode), for: target)
         select(selection); canvas.refreshLabels()
     }
 
@@ -526,7 +665,6 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
     @objc private func configureAppAction() {
         guard let manager else { return }
         let target = currentTarget
-        let apps = InstalledApps.all()
 
         let alert = NSAlert()
         alert.messageText = tr("alert.app.title")
@@ -536,11 +674,32 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
         alert.addButton(withTitle: tr("alert.app.other"))
 
         let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 360, height: 26))
-        for app in apps { popup.addItem(withTitle: app.name); popup.lastItem?.representedObject = app.bundleID }
-        if let current = manager.appAction(for: target),
-           let index = popup.itemArray.firstIndex(where: { ($0.representedObject as? String) == current }) {
-            popup.selectItem(at: index)
+        // Filled from the background scan's cache (NEW-22) and refilled when a scan finishes
+        // while the dialog is open, keeping the selection.
+        func fill(selecting bundleID: String?) {
+            popup.removeAllItems()
+            let apps = InstalledApps.all()
+            if apps.isEmpty {
+                popup.addItem(withTitle: tr("alert.app.loading"))
+                popup.lastItem?.isEnabled = false
+                popup.autoenablesItems = false
+                return
+            }
+            popup.autoenablesItems = true
+            for app in apps { popup.addItem(withTitle: app.name); popup.lastItem?.representedObject = app.bundleID }
+            if let bundleID = bundleID,
+               let index = popup.itemArray.firstIndex(where: { ($0.representedObject as? String) == bundleID }) {
+                popup.selectItem(at: index)
+            }
         }
+        fill(selecting: manager.appAction(for: target))
+        if InstalledApps.all().isEmpty { InstalledApps.refresh() }
+        let observer = NotificationCenter.default.addObserver(
+            forName: InstalledApps.didChangeNotification, object: nil, queue: .main
+        ) { _ in
+            fill(selecting: (popup.selectedItem?.representedObject as? String) ?? manager.appAction(for: target))
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
         alert.accessoryView = popup
 
         switch alert.runModal() {
@@ -630,12 +789,16 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
     /// never fires — cleanup must happen here or the learning monitor would keep swallowing
     /// keystrokes and the timer would tick forever behind a closed window.
     func windowWillClose(_ notification: Notification) {
-        stopLearning()
-        permissionTimer?.invalidate()
-        permissionTimer = nil
+        cancelLearning()
     }
 
-    deinit { permissionTimer?.invalidate() }
+    /// Losing focus mid-recording cancels it (design v2 ⑩) instead of capturing keys typed
+    /// into another window later.
+    func windowDidResignKey(_ notification: Notification) {
+        cancelLearning()
+    }
+
+    deinit { NotificationCenter.default.removeObserver(self) }
 }
 
 final class RemoteCanvasView: NSView {

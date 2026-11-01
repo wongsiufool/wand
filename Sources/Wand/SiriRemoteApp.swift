@@ -185,7 +185,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             appStatus?.permissionChanged(status)
         }
         monitor.onTapRetry = { [weak appStatus] in appStatus?.tapRetried(attempts: $0) }
-        menuBarManager.onSamplePermissions = { [weak monitor] in monitor?.sampleNow(retry: false) }
         menuBarManager.onRetryEventTap = { [weak monitor] in monitor?.sampleNow(retry: true) }
         monitor.start()
         permissionMonitor = monitor

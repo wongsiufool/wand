@@ -124,3 +124,59 @@ public final class ShortcutRecorder {
         return outcome
     }
 }
+
+/// What the panel's shortcut recording field shows (design v2 ⑩): waiting, holding modifiers,
+/// saved, cancelled. Fed the same events as `ShortcutRecorder` plus its outcome.
+public struct ShortcutLearnField: Equatable {
+    public enum Phase: Equatable {
+        /// Not recording and nothing to report: the field is hidden.
+        case hidden
+        case waiting
+        /// Modifier keys are down and nothing else yet; `heldKeys` are their key codes.
+        case holding
+        case saved
+        case cancelled
+    }
+
+    public private(set) var phase: Phase = .hidden
+    /// Modifier key codes currently held, in press order (left / right kept apart).
+    public private(set) var heldKeys: [UInt16] = []
+
+    public init() {}
+
+    public var isRecording: Bool { phase == .waiting || phase == .holding }
+
+    public mutating func start() {
+        phase = .waiting
+        heldKeys = []
+    }
+
+    public mutating func flagsChanged(keyCode: UInt16, modifiers: ShortcutModifiers) {
+        guard isRecording else { return }
+        if let modifier = ShortcutKeyCode.modifier(of: keyCode) {
+            if modifiers.contains(modifier) {
+                if !heldKeys.contains(keyCode) { heldKeys.append(keyCode) }
+            } else {
+                heldKeys.removeAll { $0 == keyCode }
+            }
+        }
+        // A key whose modifier is no longer reported at all was released without its own event.
+        heldKeys.removeAll { key in ShortcutKeyCode.modifier(of: key).map { !modifiers.contains($0) } ?? true }
+        phase = heldKeys.isEmpty ? .waiting : .holding
+    }
+
+    public mutating func finish(_ outcome: ShortcutRecorder.Outcome) {
+        switch outcome {
+        case .pending: return
+        case .recorded: phase = .saved
+        case .cancelled: phase = .cancelled
+        }
+        heldKeys = []
+    }
+
+    /// Another key was selected: forget the field.
+    public mutating func reset() {
+        phase = .hidden
+        heldKeys = []
+    }
+}
