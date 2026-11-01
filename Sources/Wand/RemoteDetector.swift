@@ -38,16 +38,23 @@ class RemoteDetector {
         self.lifecycle = lifecycle
     }
 
+    /// The open result of the manager that receives the remote's input (CX-06): nil while
+    /// detection is stopped, false when `IOHIDManagerOpen` (or the manager itself) failed.
+    private(set) var isOpen: Bool?
+
     /// The matched interface with this registry entry ID, if it is still present.
     func hidDevice(for interface: UInt64) -> IOHIDDevice? { interfaces[interface] }
     
-    func startDetection() {
+    /// Returns whether the manager opened (also kept in `isOpen`).
+    @discardableResult
+    func startDetection() -> Bool {
         rmDebug(String(format: "🛰 starting HID detection (vendor=0x%X)", appleVendorID))
         let generation = lifecycle.start()
+        isOpen = false
         manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
         guard let manager = manager else {
             rmDebug("⚠️ IOHIDManagerCreate returned nil")
-            return
+            return false
         }
 
         // Only match Consumer (buttons) and Digitizer (touch) pages.
@@ -66,8 +73,9 @@ class RemoteDetector {
         let openResult = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
         guard openResult == kIOReturnSuccess else {
             rmDebug(String(format: "⚠️ IOHIDManagerOpen failed (IOReturn=0x%X)", openResult))
-            return
+            return false
         }
+        isOpen = true
         rmDebug("🛰 IOHIDManagerOpen success")
 
         IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
@@ -77,6 +85,7 @@ class RemoteDetector {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             self?.enumerateAllDevices(generation: generation)
         }
+        return true
     }
     
     /// Synchronous: every remote is reported disconnected (and its interfaces closed) before
@@ -89,6 +98,7 @@ class RemoteDetector {
             IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
             self.manager = nil
         }
+        isOpen = nil
         lifecycle.stop()
         interfaces.removeAll()
         probedEntryIDs.removeAll()

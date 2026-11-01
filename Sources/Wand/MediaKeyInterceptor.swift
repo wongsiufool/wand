@@ -41,13 +41,32 @@ class MediaKeyInterceptor {
         return CGEvent.tapIsEnabled(tap: tap)
     }
 
-    /// Create the tap. Idempotent; returns whether the tap is running. A failure is no longer
-    /// silent: it is logged and the permission monitor calls this again every few seconds.
+    /// Make sure the tap runs; returns whether it does. Idempotent: a running tap is left
+    /// alone, a disabled one is re-enabled, and one that stays disabled (a dead port after a
+    /// permission was revoked and granted again) is destroyed and created anew (CX-05). The
+    /// permission monitor calls this every few seconds while the tap is down, and "Try Again".
     @discardableResult
     func start() -> Bool {
-        if eventTap != nil { return isRunning }
+        installWakeObserverIfNeeded()
+        let repair = EventTapRepair.run(TapPort(self))
+        if repair != .alreadyRunning { rmDebug("🎹 media-key event tap: \(repair)") }
+        return repair.isRunning
+    }
+
+    /// `EventTapRepair`'s view of this interceptor's tap.
+    private final class TapPort: EventTapPort {
+        private unowned let owner: MediaKeyInterceptor
+        init(_ owner: MediaKeyInterceptor) { self.owner = owner }
+        var exists: Bool { owner.eventTap != nil }
+        var isEnabled: Bool { owner.isRunning }
+        func enable() { owner.reenableTap() }
+        func destroy() { owner.destroyTap() }
+        func create() -> Bool { owner.createTap() }
+    }
+
+    private func createTap() -> Bool {
         let eventMask: CGEventMask = 1 << 14 // NX_SYSDEFINED
-        
+
         // HID-level tap intercepts media keys before the system handles them (more reliable than session tap).
         guard let tap = CGEvent.tapCreate(
             tap: .cghidEventTap,
@@ -65,17 +84,34 @@ class MediaKeyInterceptor {
             rmDebug("⚠️ media-key event tap could not be created (AX=\(AXIsProcessTrusted()), listen=\(CGPreflightListenEventAccess()))")
             return false
         }
-        
+
         eventTap = tap
         runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        
         if let source = runLoopSource {
             CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
             CGEvent.tapEnable(tap: tap, enable: true)
         }
-        
         rmDebug("🎹 media-key event tap created (enabled=\(CGEvent.tapIsEnabled(tap: tap)))")
+        return true
+    }
 
+    /// Unregister the run-loop source and invalidate the port, so a new tap can replace it.
+    private func destroyTap() {
+        if let tap = eventTap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+        }
+        if let source = runLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+        }
+        if let tap = eventTap {
+            CFMachPortInvalidate(tap)
+        }
+        eventTap = nil
+        runLoopSource = nil
+    }
+
+    private func installWakeObserverIfNeeded() {
+        guard wakeObserver == nil else { return }
         // Re-enable tap after sleep/wake (system often disables taps during sleep).
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
@@ -84,22 +120,14 @@ class MediaKeyInterceptor {
         ) { [weak self] _ in
             self?.reenableTap()
         }
-        return isRunning
     }
-    
+
     func stop() {
         if let obs = wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
             wakeObserver = nil
         }
-        if let tap = eventTap {
-            CGEvent.tapEnable(tap: tap, enable: false)
-        }
-        if let source = runLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-        }
-        eventTap = nil
-        runLoopSource = nil
+        destroyTap()
         // Nothing may stay withheld once the tap is gone (quit path): hand everything back.
         let tickets = heldEvents.keys.sorted()
         tickets.forEach { resolveHeld(ticket: $0, reinject: true) }

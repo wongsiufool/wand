@@ -185,9 +185,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         // BUG-10: permission / tap / HID status is sampled every 5 s and on wake; a tap or HID
         // manager that could not start is retried, so granting access needs no restart.
-        let monitor = PermissionMonitor(interceptor: interceptor) { [weak self] in
+        let monitor = PermissionMonitor(
+            interceptor: interceptor,
+            hidManagerOpen: { [weak self] in self?.remoteDetector?.isOpen }
+        ) { [weak self] in
             self?.remoteDetector?.stopDetection()
-            self?.remoteDetector?.startDetection()
+            return self?.remoteDetector?.startDetection() ?? false
         }
         monitor.onChange = { [weak appStatus] status in
             // Revoked while running: menu dot + one notification, no onboarding window.

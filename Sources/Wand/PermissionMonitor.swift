@@ -22,7 +22,7 @@ extension Notification.Name {
 final class PermissionMonitor {
     /// Sampling is cheap (two TCC queries and a tap flag), so it runs every second.
     static let interval: TimeInterval = 1
-    /// Retries (re-creating the tap, probing HID) are spaced further apart.
+    /// Retries (repairing the tap, restarting HID detection) are spaced further apart.
     static let retryInterval: TimeInterval = 5
 
     private enum RetryPolicy { case throttled, now, never }
@@ -36,23 +36,22 @@ final class PermissionMonitor {
     private(set) var status: PermissionStatus?
 
     private let interceptor: MediaKeyInterceptor
-    /// Restarts HID detection (stop + start), used once HID can be opened again.
-    private let restartHID: () -> Void
+    /// The open result of the detector's own manager (nil = detection not started).
+    private let hidManagerOpen: () -> Bool?
+    /// Restarts HID detection (stop + start); returns the restarted manager's open result.
+    private let restartHID: () -> Bool
     private var logic = PermissionMonitorLogic()
+    private var hidTracker = HIDOpenTracker()
     private var timer: Timer?
     private var wakeObserver: NSObjectProtocol?
-    /// Whether HID detection is believed open: nil until first checked.
-    private var hidOpen: Bool?
 
-    init(interceptor: MediaKeyInterceptor, restartHID: @escaping () -> Void) {
+    init(interceptor: MediaKeyInterceptor, hidManagerOpen: @escaping () -> Bool?, restartHID: @escaping () -> Bool) {
         self.interceptor = interceptor
+        self.hidManagerOpen = hidManagerOpen
         self.restartHID = restartHID
     }
 
     func start() {
-        // RemoteDetector does not expose its open result, so the first check opens a probe
-        // manager with the same matching; a failure here means detection failed too.
-        hidOpen = HIDOpenProbe.canOpen()
         sample()
         let timer = Timer(timeInterval: Self.interval, repeats: true) { [weak self] _ in self?.sample() }
         RunLoop.main.add(timer, forMode: .common)
@@ -83,7 +82,7 @@ final class PermissionMonitor {
         let retry = policy == .now || (policy == .throttled && uptime - lastRetry >= Self.retryInterval)
         let inputMonitoring = Self.inputMonitoringAccess()
         // HID delivery stops when Input Monitoring is withdrawn; re-open once it is back.
-        if inputMonitoring == .denied { hidOpen = false }
+        let hidOpen = hidTracker.effective(managerOpen: hidManagerOpen(), inputMonitoring: inputMonitoring)
         let current = PermissionStatus(accessibility: AXIsProcessTrusted(), inputMonitoring: inputMonitoring,
                                        eventTapRunning: interceptor.isRunning, hidOpen: hidOpen)
         let actions = logic.sample(current)
@@ -106,11 +105,14 @@ final class PermissionMonitor {
                     onTapRetry?(tapAttempts)
                 }
             case .retryHID:
-                guard retry, HIDOpenProbe.canOpen() else { continue }
-                rmDebug("🔐 HID can be opened again; restarting detection")
-                restartHID()
-                hidOpen = true
-                sampleSoon()
+                guard retry else { continue }
+                // The restarted manager's own result, not a separate probe (CX-06).
+                if hidTracker.restarted(opened: restartHID()) {
+                    rmDebug("🔐 HID detection restarted and open")
+                    sampleSoon()
+                } else {
+                    rmDebug("🔐 HID detection restart: manager still not open")
+                }
             }
         }
     }
@@ -128,21 +130,5 @@ final class PermissionMonitor {
         case kIOHIDAccessTypeDenied: return .denied
         default: return .unknown
         }
-    }
-}
-
-/// Opens and immediately closes an IOHIDManager matching what RemoteDetector matches (Apple
-/// vendor, consumer and digitizer pages), to learn whether HID detection can open.
-enum HIDOpenProbe {
-    static func canOpen() -> Bool {
-        let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
-        let matching: [[String: Any]] = [
-            [kIOHIDVendorIDKey: 0x004C, kIOHIDPrimaryUsagePageKey: 0x0C],
-            [kIOHIDVendorIDKey: 0x004C, kIOHIDPrimaryUsagePageKey: 0x0D],
-        ]
-        IOHIDManagerSetDeviceMatchingMultiple(manager, matching as CFArray)
-        let result = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
-        if result == kIOReturnSuccess { IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone)) }
-        return result == kIOReturnSuccess
     }
 }
