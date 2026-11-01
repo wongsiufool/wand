@@ -187,16 +187,10 @@ private func inputValueCallback(context: UnsafeMutableRawPointer?, result: IORet
     Unmanaged<RemoteInputHandler>.fromOpaque(context).takeUnretainedValue().handleInputValue(value)
 }
 
-/// Event timestamps (mach ticks) on the pipeline's clock (`SystemClock`), CX-10.
+/// Event timestamps (mach ticks) on the pipeline's clock (`SystemClock`), CX-10 / ARCH-07.
 enum EventClock {
-    private static let converter: EventTimestampConverter = {
-        var info = mach_timebase_info_data_t()
-        mach_timebase_info(&info)
-        return EventTimestampConverter(numer: info.numer, denom: info.denom)
-    }()
-
     /// nil when the stamp is unusable (the pipeline then uses the time of the callback).
     static func time(ofTicks ticks: UInt64) -> TimeInterval? {
-        converter.time(ofTicks: ticks, nowTicks: mach_absolute_time(), clockNow: SystemClock().now)
+        EventTimestampConverter.systemTime(ofTicks: ticks)
     }
 }

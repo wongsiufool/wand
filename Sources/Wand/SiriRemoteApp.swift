@@ -139,11 +139,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         
         // Start touch handler for trackpad (before remote detection so we can wire the callback)
         touchHandler = TouchHandler(cursorController: cursorController)
-        touchHandler?.scrollScale = menuBarManager.scrollSpeed.scale
+        touchHandler?.scrollScale = CGFloat(menuBarManager.scrollSpeed.scale)
+        menuBarManager.onTunablesChanged = { [weak self] tunables in
+            self?.touchHandler?.scrollScale = CGFloat(tunables.scrollSpeed.scale)
+        }
         // Multi-finger (≥3) pinch-in opens the remote control panel. Detection accepts 3+
         // because the small trackpad reports a 4th contact unreliably.
         touchHandler?.onPinch = { [weak menuBarManager] in
             menuBarManager?.showRemotePanel()
+        }
+        touchHandler?.onActiveDeviceChanged = { [weak appStatus, weak lifecycle] location in
+            appStatus?.cursorDeviceChanged(location.flatMap { lifecycle?.registry.device(ofDigitizerLocation: $0) })
         }
         touchHandler?.onTouchActivity = { [weak appStatus, weak lifecycle] location in
             appStatus?.touchActivity(device: location.flatMap { lifecycle?.registry.device(ofDigitizerLocation: $0) })

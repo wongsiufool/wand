@@ -53,4 +53,15 @@ final class InputEventTimeTests: XCTestCase {
         XCTAssertNil(c.time(ofTicks: 1, nowTicks: 12 * ticksPerSecond, clockNow: 100), "older than maxAge")
         XCTAssertNil(c.time(ofTicks: 0, nowTicks: 5, clockNow: 100), "missing")
     }
+
+    /// ARCH-07: one converter, one contract — 0 is "no timestamp".
+    func testSystemConverterZeroContract() {
+        XCTAssertNil(EventTimestampConverter.systemTime(ofTicks: 0))
+        XCTAssertNil(EventTimestampConverter.systemTime(ofTicks: UInt64.max), "future")
+        let now = mach_absolute_time()
+        let t = EventTimestampConverter.systemTime(ofTicks: now)
+        XCTAssertNotNil(t)
+        XCTAssertEqual(t ?? 0, SystemClock().now, accuracy: 0.5)
+    }
 }
+
