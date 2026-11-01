@@ -116,7 +116,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             if let model = status.primaryModel { self?.menuBarManager.updateRemoteModel(model) }
             self?.menuBarManager.updateConnectionStatus(connected: status.isConnected)
         }
-        lifecycle.onDeviceDisconnected = { [weak lifecycle] _, _ in
+        lifecycle.onDeviceDisconnected = { [weak lifecycle, weak appStatus] device, _ in
+            appStatus?.remoteDisconnected(device)
             // A remote's held volume key is released through `onVolumeKey` (only when no other
             // remote still holds it); with no remote left nothing can claim a pending change.
             if lifecycle?.status.isConnected != true {
@@ -144,7 +145,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         touchHandler?.onPinch = { [weak menuBarManager] in
             menuBarManager?.showRemotePanel()
         }
-        touchHandler?.onTouchActivity = { [weak appStatus] in appStatus?.touchActivity() }
+        touchHandler?.onTouchActivity = { [weak appStatus, weak lifecycle] location in
+            appStatus?.touchActivity(device: location.flatMap { lifecycle?.registry.device(ofDigitizerLocation: $0) })
+        }
         // Tap-to-click respects the panel toggle, read live on each tap.
         touchHandler?.isTapEnabled = { [weak menuBarManager] in
             menuBarManager?.tapToClickEnabled ?? true
@@ -157,7 +160,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         remoteInputHandler?.onButtonActivity = { [weak self] in
             self?.touchHandler?.tryReconnectTrackpad()
         }
-        remoteInputHandler?.onButtonAccepted = { [weak appStatus] in appStatus?.buttonAccepted($0) }
+        remoteInputHandler?.onButtonAccepted = { [weak appStatus] in appStatus?.buttonAccepted($0, device: $1) }
         
         // Start remote detection
         remoteDetector = RemoteDetector(lifecycle: lifecycle)

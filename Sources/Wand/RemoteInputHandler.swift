@@ -32,7 +32,7 @@ class RemoteInputHandler {
 
     /// Called with the button's storage key for every press the pipeline accepts (after the
     /// connect filter); the onboarding "buttons readable" check.
-    var onButtonAccepted: ((String) -> Void)?
+    var onButtonAccepted: ((String, DeviceID) -> Void)?
 
     /// Called on any button activity; use to trigger trackpad re-scan after remote wake.
     var onButtonActivity: (() -> Void)?
@@ -174,7 +174,7 @@ class RemoteInputHandler {
                                              phase: intValue == 1 ? .down : .up, device: device)
         if disposition == .logicalDown {
             lifecycle?.noteActivity(device)
-            onButtonAccepted?(buttonName)
+            onButtonAccepted?(buttonName, device)
         }
 
     }
