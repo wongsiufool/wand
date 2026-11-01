@@ -5,14 +5,14 @@
 "status.connected" = "状态：已连接 ✓";
 "status.disconnected" = "状态：未连接";
 
-/* 配对指引窗口 */
-"pairing.windowTitle" = "配对指引";
+/* 配对指南窗口 */
+"pairing.windowTitle" = "配对指南";
 "pairing.heading" = "把 Siri Remote 配对到这台 Mac";
 "pairing.intro" = "Apple 并未官方支持把 Siri Remote 连到 Mac——它能用，是因为遥控器本质是标准蓝牙设备，所以可能要多试几次。";
 "pairing.step1" = "先关掉（或拔掉电源）你的 Apple TV。它若在附近开着，会把遥控器抢回去导致配对失败。同时确保遥控器已充电。";
 "pairing.step2" = "让遥控器进入配对模式：把它贴近 Mac，同时按住「菜单」（一代 · A1513/A1962）或「返回 ←」（二/三代 · A2540/A2854），再加「音量+（＋）」，保持约 2–5 秒。";
 "pairing.step3" = "在 Mac 上打开 系统设置 → 蓝牙（旧版 macOS 为 系统偏好设置 → 蓝牙）。遥控器不会显示成「Siri Remote」，而是一串字母数字（蓝牙地址或序列号），可能在「附近的设备」里，需要往下滚。点它旁边的「连接」。";
-"pairing.step4" = "回到 Wand，菜单栏状态会变成「已连接 ✓」。若按键仍不生效，去 系统设置 → 隐私与安全性 → 辅助功能 里勾选 Wand。";
+"pairing.step4" = "回到 Wand，菜单栏状态会变成「已连接 ✓」。若按键仍不生效，去 系统设置 → 隐私与安全性，在「辅助功能」和「输入监控」里都勾选 Wand（读取遥控器按键需要输入监控）。";
 "pairing.tips" = "小贴士：配不上就把遥控器充电 30 分钟以上，并贴近 Mac。二/三代若进不了配对模式，先重启遥控器——按住 电视/控制中心键 + 音量−（–）约 5 秒——再重试。把蓝牙关掉再打开也常有帮助。";
 "pairing.openBluetooth" = "打开蓝牙设置";
 "pairing.close" = "关闭";
@@ -77,7 +77,6 @@
 "panel.help.button" = "按下该按键时，将执行所选操作。";
 "panel.help.learning" = "正在学习：例如按 Command + K、Shift + Tab 或单个按键。";
 "panel.learnButton" = "学习键盘快捷键…";
-"panel.learnButton.active" = "请按键盘按键或组合键…（Esc 取消）";
 "panel.textButton" = "输入文本或命令…";
 "panel.appButton" = "打开应用…";
 "panel.sensitivity" = "鼠标灵敏度";

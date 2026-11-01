@@ -84,4 +84,32 @@ final class ShortcutRecorderTests: XCTestCase {
         // Release of a key whose press was never seen does nothing.
         XCTAssertEqual(run([flags(K.shift, [])]), [.pending])
     }
+
+    // MARK: U2: a result only shows while the learned shortcut is the mapping
+
+    func testSavedResultDisappearsWhenTheMappingMovesAway() {
+        var field = ShortcutLearnField()
+        field.start()
+        field.finish(.recorded(ShortcutRecorder.Shortcut(keyCode: 0x28, modifiers: .command, isModifierOnly: false)))
+        field.mappingChanged(to: .learnedShortcut)
+        XCTAssertEqual(field.phase, .saved)
+        field.mappingChanged(to: .none)
+        XCTAssertEqual(field.phase, .hidden)
+    }
+
+    func testCancelledResultAlsoDisappears() {
+        var field = ShortcutLearnField()
+        field.start()
+        field.finish(.cancelled)
+        field.mappingChanged(to: .cmdC)
+        XCTAssertEqual(field.phase, .hidden)
+    }
+
+    func testRecordingIsNotInterrupted() {
+        var field = ShortcutLearnField()
+        field.start()
+        field.mappingChanged(to: .none)
+        XCTAssertEqual(field.phase, .waiting)
+    }
 }
+

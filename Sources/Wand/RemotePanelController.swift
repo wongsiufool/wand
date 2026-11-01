@@ -404,6 +404,11 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
         if selectionChanged { hideLearnField() }
         selection = newSelection
         guard let manager else { return }
+        // U2: the single / double target or the mapping may have changed under a shown result.
+        if learnField.phase != .hidden {
+            learnField.mappingChanged(to: manager.mapping(for: currentTarget))
+            renderLearnField()
+        }
 
         // Trackpad center click is hard-wired to mouse click / drag in the HID handler, so its
         // mapping isn't configurable — lock the inspector controls when it's selected.
@@ -484,6 +489,7 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
         guard let manager, let action = sender.representedObject as? RemoteAction else { return }
         manager.setMapping(action, for: currentTarget)
         mappingButton.title = manager.displayTitle(for: action, target: currentTarget)
+        select(selection)       // hides a learned-shortcut result that no longer applies (U2)
         canvas.refreshLabels()
     }
 
@@ -505,7 +511,7 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
     @objc private func startLearning() {
         stopLearning()
         let target = currentTarget
-        learnButton.title = tr("panel.learnButton.active")
+        // U1: the button keeps its title (and width); the field below says what to press.
         window?.makeKey()
         learnFieldLabel = manager?.learnedShortcut(for: target)?.label ?? ""
         learnField.start()
@@ -731,7 +737,6 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
     private func stopLearning() {
         if let monitor = learningMonitor { NSEvent.removeMonitor(monitor) }
         learningMonitor = nil
-        learnButton.title = tr("panel.learnButton")
     }
 
     private static func shortcutModifiers(_ flags: NSEvent.ModifierFlags) -> ShortcutModifiers {
