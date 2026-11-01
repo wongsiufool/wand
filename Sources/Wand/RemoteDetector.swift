@@ -37,15 +37,17 @@ func rmProbe(_ msg: String) {
     rmDebug("🔬 probe \(msg)")
 }
 
+/// Thin IOHIDManager adapter: matches Siri Remote HID interfaces and feeds their arrival /
+/// removal to `DeviceLifecycle` (WandCore), which groups them into physical devices (NEW-01),
+/// drops deliveries from a stopped session (NEW-02) and drives the staggered seize (NEW-03).
+/// Main thread only: the manager is scheduled on the main run loop and every callback is
+/// handled synchronously there — no processing queue whose tasks could outlive `stopDetection`.
 class RemoteDetector {
     private var manager: IOHIDManager?
-    private var deviceCallback: ((IOHIDDevice?) -> Void)?
-    private var currentDevice: IOHIDDevice?
-    private var connectedDeviceCount = 0
-    // Track devices by vendorID:productID combination
-    // A single physical Siri Remote may expose multiple HID interfaces, but we only want to process one
-    private var processedDeviceKeys: Set<String> = []
-    private let processingQueue = DispatchQueue(label: "com.wand.deviceProcessing")
+    private let lifecycle: DeviceLifecycle
+    /// Matched HID interfaces by IORegistry entry ID (main thread only). The input handler
+    /// resolves seize requests through it and keeps its own reference to what it opens.
+    private var interfaces: [UInt64: IOHIDDevice] = [:]
     /// Registry entry IDs of HID interfaces already probed (main thread only; log dedup only).
     private var probedEntryIDs: Set<UInt64> = []
     
@@ -53,12 +55,16 @@ class RemoteDetector {
     
     // Known Siri Remote / Apple TV Remote product IDs: AppleRemoteModel.knownProductIDs (WandCore)
 
-    init(deviceCallback: @escaping (IOHIDDevice?) -> Void) {
-        self.deviceCallback = deviceCallback
+    init(lifecycle: DeviceLifecycle) {
+        self.lifecycle = lifecycle
     }
+
+    /// The matched interface with this registry entry ID, if it is still present.
+    func hidDevice(for interface: UInt64) -> IOHIDDevice? { interfaces[interface] }
     
     func startDetection() {
         rmDebug(String(format: "🛰 starting HID detection (vendor=0x%X)", appleVendorID))
+        let generation = lifecycle.start()
         manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
         guard let manager = manager else {
             rmDebug("⚠️ IOHIDManagerCreate returned nil")
@@ -87,24 +93,33 @@ class RemoteDetector {
 
         IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
 
+        // Stamped with this session's generation: if detection stops (or restarts) within the
+        // 0.5s, the enumeration is dropped instead of reconnecting remotes (NEW-02).
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            self?.enumerateAllDevices()
+            self?.enumerateAllDevices(generation: generation)
         }
     }
     
+    /// Synchronous: every remote is reported disconnected (and its interfaces closed) before
+    /// this returns; callbacks and enumerations of the stopped session are dropped afterwards.
     func stopDetection() {
         if let manager = manager {
+            IOHIDManagerRegisterDeviceMatchingCallback(manager, nil, nil)
+            IOHIDManagerRegisterDeviceRemovalCallback(manager, nil, nil)
             IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
             IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
             self.manager = nil
         }
-        currentDevice = nil
-        processedDeviceKeys.removeAll()
-        connectedDeviceCount = 0
-        deviceCallback?(nil)
+        lifecycle.stop()
+        interfaces.removeAll()
+        probedEntryIDs.removeAll()
     }
     
-    private func enumerateAllDevices() {
+    private func enumerateAllDevices(generation: Int) {
+        guard lifecycle.registry.isCurrent(generation) else {
+            rmDebug("🛰 enumeration of a stopped detection session dropped (NEW-02)")
+            return
+        }
         guard let manager = manager,
               let deviceSet = IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice> else {
             rmDebug("🛰 IOHIDManagerCopyDevices returned nil/empty (TCC block or matching mismatch)")
@@ -121,7 +136,8 @@ class RemoteDetector {
             rmDebug(String(format: "🛰 candidate vendor=0x%X product=0x%X usagePage=0x%X usage=0x%X name=%@ matched=%@",
                            v, p, pup, pu, n, matched ? "YES" : "NO"))
             if matched {
-                handleDeviceAdded(device)
+                // Interfaces the matching callback already reported are ignored by the registry.
+                handleDeviceAdded(device, generation: generation)
             }
         }
     }
@@ -143,81 +159,48 @@ class RemoteDetector {
         return false
     }
     
-    func handleDeviceAdded(_ device: IOHIDDevice) {
-        guard isSiriRemote(device) else { return }
+    /// IOHIDManager matching callback / enumeration (main thread). `generation`: the session
+    /// the delivery belongs to — the live one for callbacks, the captured one for enumeration.
+    func handleDeviceAdded(_ device: IOHIDDevice, generation: Int? = nil) {
+        let generation = generation ?? lifecycle.generation
+        guard isSiriRemote(device), lifecycle.registry.isCurrent(generation) else { return }
         probeHIDDevice(device)
-        
-        // Get device properties (safe to read from any thread)
-        let vendorID = IOHIDDeviceGetProperty(device, kIOHIDVendorIDKey as CFString) as? Int ?? 0
-        let productID = IOHIDDeviceGetProperty(device, kIOHIDProductIDKey as CFString) as? Int ?? 0
-        
-        // Create a key based on vendor+product to group all HID interfaces from the same physical device
-        // A single Siri Remote may expose multiple HID interfaces (buttons, touch, etc.)
-        // but they all share the same vendor and product ID
-        let deviceKey = "\(vendorID):\(productID)"
-        
-        // Use a serialized queue to prevent race conditions when processing devices
-        processingQueue.async { [weak self] in
-            guard let self = self else { return }
-            
-            let shouldLog: Bool
-            if !self.processedDeviceKeys.contains(deviceKey) {
-                // First time seeing this vendor+product combination - log it
-                self.processedDeviceKeys.insert(deviceKey)
-                self.connectedDeviceCount += 1
-                shouldLog = true
-            } else {
-                // Already seen this vendor+product - skip logging but still process the device
-                shouldLog = false
-            }
-            
-            // Always set currentDevice to the latest device (for tracking)
-            self.currentDevice = device
-            
-            // Only log once per physical device (vendor+product combination)
-            if shouldLog {
-                let productName = IOHIDDeviceGetProperty(device, kIOHIDProductKey as CFString) as? String ?? "Unknown"
-                print("✅ Siri Remote connected: \(productName) (Vendor: 0x\(String(vendorID, radix: 16, uppercase: true)), Product: 0x\(String(productID, radix: 16, uppercase: true)))")
-            }
-            
-            // Always pass the device to the callback - RemoteInputHandler needs all HID interfaces
-            DispatchQueue.main.async {
-                self.deviceCallback?(device)
-            }
-        }
+
+        let interface = hidInterfaceID(of: device)
+        interfaces[interface] = device
+        func prop<T>(_ key: String) -> T? { IOHIDDeviceGetProperty(device, key as CFString) as? T }
+        let info = DeviceInterfaceInfo(
+            interfaceID: interface,
+            vendorID: prop(kIOHIDVendorIDKey) ?? 0,
+            productID: prop(kIOHIDProductIDKey) ?? 0,
+            productName: prop(kIOHIDProductKey),
+            locationID: prop(kIOHIDLocationIDKey),
+            serialNumber: prop(kIOHIDSerialNumberKey),
+            physicalDeviceUniqueID: prop(kIOHIDPhysicalDeviceUniqueIDKey)
+        )
+        lifecycle.interfaceAdded(info, generation: generation)
     }
     
+    /// IOHIDManager removal callback (main thread). One interface going away disconnects the
+    /// remote only if it was that remote's last interface (DeviceRegistry).
     func handleDeviceRemoved(_ device: IOHIDDevice) {
         guard isSiriRemote(device) else { return }
-        if let entryID = Self.registryEntryID(of: device) { probedEntryIDs.remove(entryID) }
-        
-        // Get device properties (safe to read from any thread)
-        let vendorID = IOHIDDeviceGetProperty(device, kIOHIDVendorIDKey as CFString) as? Int ?? 0
-        let productID = IOHIDDeviceGetProperty(device, kIOHIDProductIDKey as CFString) as? Int ?? 0
-        
-        // Create the same key based on vendor+product
-        let deviceKey = "\(vendorID):\(productID)"
-        
-        // Use a serialized queue to prevent race conditions
-        processingQueue.async { [weak self] in
-            guard let self = self else { return }
-            
-            // Only process removal if we've seen this device before
-            guard self.processedDeviceKeys.contains(deviceKey) else { return }
-            
-            self.processedDeviceKeys.remove(deviceKey)
-            self.connectedDeviceCount = max(0, self.connectedDeviceCount - 1)
-            
-            if self.connectedDeviceCount == 0 {
-                let productName = IOHIDDeviceGetProperty(device, kIOHIDProductKey as CFString) as? String ?? "Unknown"
-                print("❌ Siri Remote disconnected: \(productName)")
-                self.currentDevice = nil
-                DispatchQueue.main.async {
-                    self.deviceCallback?(nil)
-                }
-            }
-        }
+        let interface = interfaces.first(where: { $0.value == device })?.key ?? hidInterfaceID(of: device)
+        probedEntryIDs.remove(interface)
+        lifecycle.interfaceRemoved(interface, generation: lifecycle.generation)
+        interfaces[interface] = nil
     }
+}
+
+/// IORegistry entry ID of a HID interface — stable while it exists, and the same ID the
+/// NEW-01 probe lines log. Falls back to the object address if the registry lookup fails.
+func hidInterfaceID(of device: IOHIDDevice) -> UInt64 {
+    var entryID: UInt64 = 0
+    let service = IOHIDDeviceGetService(device)
+    if service != IO_OBJECT_NULL, IORegistryEntryGetRegistryEntryID(service, &entryID) == KERN_SUCCESS {
+        return entryID
+    }
+    return UInt64(UInt(bitPattern: Unmanaged.passUnretained(device).toOpaque()))
 }
 
 // MARK: - Hardware probe (log only; FEAT-07 battery, NEW-01 device grouping)

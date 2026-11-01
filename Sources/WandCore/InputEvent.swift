@@ -38,13 +38,18 @@ public struct InputEvent: Equatable {
     /// Auto-repeat (media-key tap only — HID buttons report level changes, not repeats).
     public var isRepeat: Bool
     public var time: TimeInterval
+    /// The physical remote the report came from (NEW-01 / NFR-07): presses are tracked per
+    /// device + button, so two remotes pressing the same button are two presses.
+    public var device: DeviceID
 
-    public init(source: InputSource, button: String, phase: InputPhase, isRepeat: Bool = false, time: TimeInterval) {
+    public init(source: InputSource, button: String, phase: InputPhase, isRepeat: Bool = false,
+                time: TimeInterval, device: DeviceID = .unspecified) {
         self.source = source
         self.button = button
         self.phase = phase
         self.isRepeat = isRepeat
         self.time = time
+        self.device = device
     }
 }
 
@@ -62,12 +67,16 @@ public struct InputLogicalEvent: Equatable {
     public var phase: InputPhase
     public var time: TimeInterval
     public var cause: Cause
+    /// The physical remote whose press this is.
+    public var device: DeviceID
 
-    public init(button: String, phase: InputPhase, time: TimeInterval, cause: Cause = .physical) {
+    public init(button: String, phase: InputPhase, time: TimeInterval, cause: Cause = .physical,
+                device: DeviceID = .unspecified) {
         self.button = button
         self.phase = phase
         self.time = time
         self.cause = cause
+        self.device = device
     }
 }
 

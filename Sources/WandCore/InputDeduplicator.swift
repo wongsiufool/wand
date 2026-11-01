@@ -15,6 +15,9 @@ import Foundation
 ///   instead would leave the button stuck down whenever one mirror's up is lost — fatal for
 ///   press-and-hold (FEAT-01). Later ups from the other mirrors are absorbed.
 /// - Ups from sources that never went down, and repeats while down, are ignored.
+///
+/// State is kept per **physical device + button** (NEW-01 / NFR-07): mirrors only ever come
+/// from interfaces of the same remote, so the same button on two remotes is two presses.
 public final class InputDeduplicator {
     public enum Disposition: Equatable {
         case logicalDown
@@ -35,21 +38,31 @@ public final class InputDeduplicator {
         var lastUp: TimeInterval?
     }
 
+    private struct Key: Hashable {
+        let device: DeviceID
+        let button: String
+    }
+
     public let mirrorWindow: TimeInterval
-    private var states: [String: ButtonState] = [:]
+    private var states: [Key: ButtonState] = [:]
 
     public init(mirrorWindow: TimeInterval = InputTuning.mirrorWindow) {
         self.mirrorWindow = mirrorWindow
     }
 
-    public func isDown(_ button: String) -> Bool { states[button]?.isDown ?? false }
+    public func isDown(_ button: String, device: DeviceID = .unspecified) -> Bool {
+        states[Key(device: device, button: button)]?.isDown ?? false
+    }
 
-    /// Buttons currently logically down.
-    public var pressedButtons: [String] { states.filter { $0.value.isDown }.map(\.key).sorted() }
+    /// Buttons currently logically down (on any device; a button held on two remotes is listed once).
+    public var pressedButtons: [String] {
+        Array(Set(states.filter { $0.value.isDown }.map(\.key.button))).sorted()
+    }
 
     public func process(_ event: InputEvent) -> Disposition {
-        var s = states[event.button] ?? ButtonState()
-        defer { states[event.button] = s }
+        let key = Key(device: event.device, button: event.button)
+        var s = states[key] ?? ButtonState()
+        defer { states[key] = s }
         let src = event.source
 
         switch event.phase {
@@ -84,13 +97,24 @@ public final class InputDeduplicator {
         }
     }
 
-    /// Remote gone: end every press in progress (cause `.disconnected`) and forget all state, so
-    /// stale reports that still trickle in afterwards cannot open or close anything.
+    /// Every remote gone: end every press in progress (cause `.disconnected`) and forget all
+    /// state, so stale reports that still trickle in afterwards cannot open or close anything.
     public func releaseAll(at time: TimeInterval) -> [InputLogicalEvent] {
-        let ups = pressedButtons.map {
-            InputLogicalEvent(button: $0, phase: .up, time: time, cause: .disconnected)
-        }
-        states.removeAll()
+        release(states.keys, at: time)
+    }
+
+    /// One remote gone: the same, for that device's presses only; other remotes are untouched.
+    public func releaseAll(device: DeviceID, at time: TimeInterval) -> [InputLogicalEvent] {
+        release(states.keys.filter { $0.device == device }, at: time)
+    }
+
+    private func release<Keys: Sequence>(_ keys: Keys, at time: TimeInterval) -> [InputLogicalEvent] where Keys.Element == Key {
+        let keys = Array(keys)
+        let ups = keys
+            .filter { states[$0]?.isDown == true }
+            .sorted { ($0.device, $0.button) < ($1.device, $1.button) }
+            .map { InputLogicalEvent(button: $0.button, phase: .up, time: time, cause: .disconnected, device: $0.device) }
+        keys.forEach { states[$0] = nil }
         return ups
     }
 }

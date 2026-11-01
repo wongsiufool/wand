@@ -22,14 +22,31 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var touchHandler: TouchHandler?
     /// The remote's whole input path (HID + media-key tap), injected into both adapters.
     private var inputPipeline: InputPipeline?
+    /// Remotes and their HID interfaces, from matching to the pipeline (WandCore).
+    private var deviceLifecycle: DeviceLifecycle?
+    private var rcdController: DeviceRCDController?
     private var frontmostAppObserver: NSObjectProtocol?
+    private var signalSources: [DispatchSourceSignal] = []
+    private var didCleanup = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         print("🚀 Wand starting...")
 
         // Bluetooth AVRCP play/pause signals bypass cghidEventTap and reach com.apple.rcd
-        // directly, which launches Music.app. Suspend rcd for this session; restored on exit.
-        RCDControl.suspend()
+        // directly, which launches Music.app. Suspend rcd for this session; restored on exit —
+        // and, since the suspension is persisted (SEC-03), on the next launch after a crash.
+        rcdController = RCDControl.makeController()
+        rcdController?.launch()
+
+        // `kill` / Ctrl-C quit through the normal path, so cleanup (mouseUp, HID close, rcd
+        // restore) runs instead of the process just vanishing.
+        for sig in [SIGTERM, SIGINT] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler { NSApp.terminate(nil) }
+            source.resume()
+            signalSources.append(source)
+        }
 
         // Run as menu bar app (no dock icon)
         NSApp.setActivationPolicy(.accessory)
@@ -69,10 +86,31 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             pipeline?.configurationChanged(reason: "frontmost app changed")
         }
 
+        let lifecycle = DeviceLifecycle(scheduler: InputMainQueueScheduler(), pipeline: pipeline)
+        lifecycle.onDebug = { $0.hasPrefix("NEW-01") ? rmProbe($0) : rmDebug($0) }
+        lifecycle.perform = { [weak self] action in self?.remoteInputHandler?.perform(action) }
+        lifecycle.onStatusChanged = { [weak self] status in
+            rmDebug("🛰 remotes connected: \(status.connectedCount), primary \(status.primary?.description ?? "none")")
+            // Any remote connected → connected; the model shown is the most recently connected
+            // or pressed remote's (the panel's multi-device UI is a later step).
+            if let model = status.primaryModel { self?.menuBarManager.updateRemoteModel(model) }
+            self?.menuBarManager.updateConnectionStatus(connected: status.isConnected)
+        }
+        lifecycle.onDeviceDisconnected = { [weak lifecycle] _, ups in
+            // The synthesized ups don't reach the volume guard; release its held keys too.
+            let volumeReleased = ups.contains { $0.button == "volumeUp" || $0.button == "volumeDown" }
+            if volumeReleased || lifecycle?.status.isConnected != true {
+                VolumeRevertGuard.shared.disarm()
+            }
+        }
+        deviceLifecycle = lifecycle
+
         remoteInputHandler = RemoteInputHandler(
             cursorController: cursorController,
             menuBarManager: menuBarManager,
-            pipeline: pipeline
+            pipeline: pipeline,
+            lifecycle: lifecycle,
+            resolveInterface: { [weak self] in self?.remoteDetector?.hidDevice(for: $0) }
         )
         // Cursor-nudge actions (方向环默认) run through the same controller as the trackpad.
         menuBarManager.cursorController = cursorController
@@ -95,16 +133,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
         
         // Start remote detection
-        remoteDetector = RemoteDetector { [weak self] device in
-            DispatchQueue.main.async {
-                self?.remoteInputHandler?.setRemoteDevice(device)
-                if let device,
-                   let productID = IOHIDDeviceGetProperty(device, kIOHIDProductIDKey as CFString) as? Int {
-                    self?.menuBarManager.updateRemoteModel(AppleRemoteModel.identify(productID: productID))
-                }
-                self?.menuBarManager.updateConnectionStatus(connected: device != nil)
-            }
-        }
+        remoteDetector = RemoteDetector(lifecycle: lifecycle)
         remoteDetector?.startDetection()
         
         // Request Input Monitoring so media key tap works in both CLI and .app
@@ -145,15 +174,23 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         cleanup()
     }
     
+    /// Runs once (both terminate hooks call it) and synchronously (NEW-13): a terminating
+    /// process never gets to run queued async work, so nothing here may depend on it.
     private func cleanup() {
+        guard !didCleanup else { return }
+        didCleanup = true
         if let observer = frontmostAppObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
             frontmostAppObserver = nil
         }
-        touchHandler?.stop()
+        // Releases a drag in progress (mouseUp), hands held media keys back to the system and
+        // closes every HID interface, before returning.
+        deviceLifecycle?.shutdown()
+        VolumeRevertGuard.shared.disarm()
         remoteDetector?.stopDetection()
+        touchHandler?.stop()
         mediaKeyInterceptor?.stop()
-        RCDControl.restore()
+        rcdController?.exit()
     }
     
     // MARK: - Media Key Handling
@@ -185,59 +222,119 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 /// Suspends `com.apple.rcd` (Remote Control Daemon) for the user's GUI launchd domain while
 /// Wand is running. rcd is what reacts to Bluetooth AVRCP play signals by launching
 /// Music.app — a channel that bypasses HID seize and the cghidEventTap entirely. `bootout`
-/// only affects this login session; restored on clean exit, and on next login either way.
+/// only affects this login session. The decisions (record before bootout, restore a stale
+/// suspension at launch, leave a user-disabled rcd alone, several Wand instances, retries) are
+/// `DeviceRCDController` (WandCore); this is its launchctl / state-file / process adapter.
 enum RCDControl {
-    private static let plistPath = "/System/Library/LaunchAgents/com.apple.rcd.plist"
-    private static var suspended = false
-
-    static func suspend() {
-        let domain = "gui/\(getuid())"
-        let service = "\(domain)/com.apple.rcd"
-        guard isLoaded(service: service) else {
-            print("ℹ️ com.apple.rcd not loaded; skipping suspend")
-            return
+    static func makeController() -> DeviceRCDController {
+        let me = DeviceRCDHolder(pid: getpid(), startTime: processStartTime(getpid()))
+        let controller = DeviceRCDController(me: me, system: Launchctl(), store: StateFile(),
+                                             isAlive: isAlive)
+        controller.log = { msg in
+            print(msg)
+            rmDebug("SEC-03 \(msg)")
         }
-        let (status, err) = run(["bootout", service])
-        if status == 0 {
-            suspended = true
-            print("🔇 com.apple.rcd suspended (Music won't auto-launch from BT remote)")
-        } else {
-            print("⚠️ Could not suspend com.apple.rcd (launchctl exit=\(status)): \(err)")
+        return controller
+    }
+
+    /// Alive and — when the start time is known — the same process (not a reused PID).
+    private static func isAlive(_ holder: DeviceRCDHolder) -> Bool {
+        guard kill(holder.pid, 0) == 0 || errno == EPERM else { return false }
+        guard let recorded = holder.startTime, let current = processStartTime(holder.pid) else { return true }
+        return abs(recorded - current) < 0.001
+    }
+
+    private static func processStartTime(_ pid: pid_t) -> Double? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        let start = info.kp_proc.p_starttime
+        return Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000
+    }
+
+    private final class Launchctl: DeviceRCDSystem {
+        private let plistPath = "/System/Library/LaunchAgents/com.apple.rcd.plist"
+        private var domain: String { "gui/\(getuid())" }
+
+        func isLoaded() -> Bool {
+            run(["print", "\(domain)/com.apple.rcd"], captureStderr: false).0 == 0
+        }
+
+        func suspend() -> Bool {
+            let (status, err) = run(["bootout", "\(domain)/com.apple.rcd"])
+            if status != 0 { print("⚠️ launchctl bootout com.apple.rcd exit=\(status): \(err)") }
+            return status == 0
+        }
+
+        func restore() -> Bool {
+            let (status, err) = run(["bootstrap", domain, plistPath])
+            if status != 0 { print("⚠️ launchctl bootstrap com.apple.rcd exit=\(status): \(err)") }
+            return status == 0
+        }
+
+        private func run(_ args: [String], captureStderr: Bool = true) -> (Int32, String) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+            proc.arguments = args
+            let errPipe = Pipe()
+            proc.standardOutput = Pipe()
+            proc.standardError = captureStderr ? errPipe : Pipe()
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                let errData = captureStderr ? errPipe.fileHandleForReading.readDataToEndOfFile() : Data()
+                let errStr = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return (proc.terminationStatus, errStr)
+            } catch {
+                return (-1, "\(error)")
+            }
         }
     }
 
-    static func restore() {
-        guard suspended else { return }
-        let domain = "gui/\(getuid())"
-        let (status, err) = run(["bootstrap", domain, plistPath])
-        if status == 0 {
-            print("🔊 com.apple.rcd restored")
-        } else {
-            print("⚠️ Could not restore com.apple.rcd (launchctl exit=\(status)): \(err) — next login will re-register it")
+    /// `~/Library/Application Support/Wand/rcd-suspension.json`, guarded by an flock on a
+    /// sibling lock file so several Wand processes (app + CLI build) update it one at a time.
+    private final class StateFile: DeviceRCDStore {
+        private let directory: URL
+        private var fileURL: URL { directory.appendingPathComponent("rcd-suspension.json") }
+        private var lockPath: String { directory.appendingPathComponent("rcd-suspension.lock").path }
+
+        init() {
+            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+            directory = base.appendingPathComponent("Wand", isDirectory: true)
         }
-        suspended = false
-    }
 
-    private static func isLoaded(service: String) -> Bool {
-        let (status, _) = run(["print", service], captureStderr: false)
-        return status == 0
-    }
-
-    private static func run(_ args: [String], captureStderr: Bool = true) -> (Int32, String) {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        proc.arguments = args
-        let errPipe = Pipe()
-        proc.standardOutput = Pipe()
-        proc.standardError = captureStderr ? errPipe : Pipe()
-        do {
-            try proc.run()
-            proc.waitUntilExit()
-            let errData = captureStderr ? errPipe.fileHandleForReading.readDataToEndOfFile() : Data()
-            let errStr = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return (proc.terminationStatus, errStr)
-        } catch {
-            return (-1, "\(error)")
+        func update<T>(_ body: (inout DeviceRCDRecord?) -> T) -> T {
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                     attributes: [.posixPermissions: 0o700])
+            let fd = open(lockPath, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
+            if fd >= 0 {
+                flock(fd, LOCK_EX)
+            } else {
+                rmDebug("SEC-03 ⚠️ could not open \(lockPath) (errno \(errno)); updating rcd state unlocked")
+            }
+            defer {
+                if fd >= 0 {
+                    flock(fd, LOCK_UN)
+                    close(fd)
+                }
+            }
+            let before = (try? Data(contentsOf: fileURL)).map(DeviceRCDRecord.decode)
+            var record = before
+            let result = body(&record)
+            if record != before {
+                if let record = record {
+                    do {
+                        try record.encoded().write(to: fileURL, options: .atomic)
+                    } catch {
+                        rmDebug("SEC-03 ⚠️ could not write \(fileURL.path): \(error)")
+                    }
+                } else {
+                    try? FileManager.default.removeItem(at: fileURL)
+                }
+            }
+            return result
         }
     }
 }

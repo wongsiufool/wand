@@ -16,17 +16,19 @@ import WandCore
 class RemoteInputHandler {
     private let cursorController: CursorController
     private weak var menuBarManager: MenuBarManager?
-    private var devices: [IOHIDDevice] = []
+    /// Device lifecycle (WandCore): decides which interfaces to open / attach / close.
+    private weak var lifecycle: DeviceLifecycle?
+    /// Resolves an interface ID to the matched IOHIDDevice (RemoteDetector).
+    private let resolveInterface: (UInt64) -> IOHIDDevice?
 
-    /// Serial queue to stagger HID device seizes. Seizing multiple interfaces of the
-    /// same Bluetooth peripheral in rapid succession can crash the BT HID stack.
+    /// Serial queue for the blocking IOHIDDeviceOpen calls. The 150ms stagger between seizes
+    /// (seizing several interfaces of one Bluetooth peripheral at once can crash the BT HID
+    /// stack) and every decision around it live in DeviceSeizeQueue (WandCore, main thread).
     private let seizeQueue = DispatchQueue(label: "com.wand.seize")
-    /// Devices waiting to be seized, protected by seizeQueue (serial).
-    private var pendingDevices: [IOHIDDevice] = []
-    private var seizeTimerActive = false
-    /// Bumped on each disconnect (on seizeQueue). Delayed seizes capture it at dispatch and
-    /// abort if it changed — a disconnect mid-delay must not resurrect the interface.
-    private var connectionGeneration = 0
+    /// Interfaces this handler opened and has not closed yet (main thread only).
+    private var openInterfaces: [UInt64: IOHIDDevice] = [:]
+    /// Interfaces with input callbacks registered, and the physical remote each belongs to.
+    private var attachedDevices: [UInt64: DeviceID] = [:]
 
     /// Called on any button activity; use to trigger trackpad re-scan after remote wake.
     var onButtonActivity: (() -> Void)?
@@ -35,10 +37,13 @@ class RemoteInputHandler {
     /// select click/drag — shared with the media-key tap, owned by the app delegate.
     private let pipeline: InputPipeline
 
-    init(cursorController: CursorController, menuBarManager: MenuBarManager, pipeline: InputPipeline) {
+    init(cursorController: CursorController, menuBarManager: MenuBarManager, pipeline: InputPipeline,
+         lifecycle: DeviceLifecycle, resolveInterface: @escaping (UInt64) -> IOHIDDevice?) {
         self.cursorController = cursorController
         self.menuBarManager = menuBarManager
         self.pipeline = pipeline
+        self.lifecycle = lifecycle
+        self.resolveInterface = resolveInterface
         wirePipelineOutputs()
     }
 
@@ -84,99 +89,55 @@ class RemoteInputHandler {
         }
     }
     
-    func setRemoteDevice(_ device: IOHIDDevice?) {
-        guard let device = device else {
-            // Cancel pending seizes and drain queue. Bumping the generation also invalidates
-            // any seize already dispatched into its 150ms delay — it re-checks on wake.
-            seizeQueue.async { [weak self] in
-                guard let self = self else { return }
-                self.connectionGeneration += 1
-                self.pendingDevices.removeAll()
-                self.seizeTimerActive = false
+    // MARK: - Seize actions (from DeviceLifecycle, main thread)
+
+    func perform(_ action: DeviceSeizeQueue.Action) {
+        switch action {
+        case let .open(interface, ticket):
+            open(interface, ticket: ticket)
+        case let .attach(interface, device, _):
+            guard let hid = openInterfaces[interface] else { return }
+            IOHIDDeviceRegisterInputValueCallback(hid, inputValueCallback, Unmanaged.passUnretained(self).toOpaque())
+            IOHIDDeviceScheduleWithRunLoop(hid, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
+            attachedDevices[interface] = device
+        case let .close(interface):
+            guard let hid = openInterfaces.removeValue(forKey: interface) else { return }
+            if attachedDevices.removeValue(forKey: interface) != nil {
+                IOHIDDeviceRegisterInputValueCallback(hid, nil, nil)
+                IOHIDDeviceUnscheduleFromRunLoop(hid, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
             }
-            // Held buttons get a synthesized up (a drag is released), parked double-click singles
-            // are dropped, held media-key events are handed back to the system.
-            pipeline.remoteDisconnected()
-            // The synthesized ups above don't reach the volume guard; release its held keys too.
-            VolumeRevertGuard.shared.disarm()
-            for d in devices {
-                IOHIDDeviceRegisterInputValueCallback(d, nil, nil)
-                IOHIDDeviceUnscheduleFromRunLoop(d, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
-                IOHIDDeviceClose(d, IOOptionBits(kIOHIDOptionsTypeNone))
-            }
-            devices.removeAll()
+            IOHIDDeviceClose(hid, IOOptionBits(kIOHIDOptionsTypeNone))
+            rmDebug(String(format: "🔓 closed HID interface 0x%llX", interface))
+        }
+    }
+
+    /// IOHIDDeviceOpen + seize off the main thread; the result goes back to the lifecycle on
+    /// main, which attaches it — or closes it if its remote left meanwhile (NEW-03).
+    private func open(_ interface: UInt64, ticket: Int) {
+        guard let hid = resolveInterface(interface) else {
+            DispatchQueue.main.async { [weak self] in self?.lifecycle?.openCompleted(ticket: ticket, success: false) }
             return
         }
-
-        guard !devices.contains(where: { $0 == device }) else { return }
-
-        // Stagger seizing: multiple HID interfaces from the same Bluetooth peripheral
-        // arrive in rapid succession. Seizing them all synchronously can overwhelm the
-        // macOS Bluetooth HID stack and crash the controller. Queue each seize with a
-        // 150ms gap so the stack has time to settle between each one.
         seizeQueue.async { [weak self] in
-            guard let self = self else { return }
-            self.pendingDevices.append(device)
-            if !self.seizeTimerActive {
-                self.seizeTimerActive = true
-                self.drainNext()
+            let vendor = IOHIDDeviceGetProperty(hid, kIOHIDVendorIDKey as CFString) as? Int ?? 0
+            let product = IOHIDDeviceGetProperty(hid, kIOHIDProductIDKey as CFString) as? Int ?? 0
+            // Seize device to prevent system from handling events
+            var opened = IOHIDDeviceOpen(hid, IOOptionBits(kIOHIDOptionsTypeSeizeDevice)) == kIOReturnSuccess
+            if opened {
+                rmDebug(String(format: "🔒 SEIZED HID device 0x%llX (vendor=0x%X product=0x%X)", interface, vendor, product))
+            } else {
+                rmDebug(String(format: "⚠️ FAILED to seize HID device 0x%llX — opening unseized", interface))
+                opened = IOHIDDeviceOpen(hid, IOOptionBits(kIOHIDOptionsTypeNone)) == kIOReturnSuccess
             }
-        }
-    }
-
-    /// Pick the next device from the pending queue and seize it with a 150ms delay.
-    /// The captured generation invalidates the delayed seize if a disconnect happened while
-    /// it was waiting — otherwise it would seize an interface the UI already considers gone.
-    private func drainNext() {
-        guard !pendingDevices.isEmpty else {
-            seizeTimerActive = false
-            return
-        }
-        let device = pendingDevices.removeFirst()
-        let gen = connectionGeneration
-        seizeQueue.asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self] in
-            guard let self = self else { return }
-            if self.connectionGeneration == gen {
-                self.seizeDeviceNow(device)
-            }
-            self.drainNext()
-        }
-    }
-
-    /// Actually perform the IOHIDDeviceOpen+seize (called from the seize queue).
-    private func seizeDeviceNow(_ device: IOHIDDevice) {
-        let vendor = IOHIDDeviceGetProperty(device, kIOHIDVendorIDKey as CFString) as? Int ?? 0
-        let product = IOHIDDeviceGetProperty(device, kIOHIDProductIDKey as CFString) as? Int ?? 0
-
-        // Seize device to prevent system from handling events
-        let openResult = IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeSeizeDevice))
-
-        if openResult == kIOReturnSuccess {
-            rmDebug(String(format: "🔒 SEIZED HID device (vendor=0x%X product=0x%X)",
-                          vendor, product))
-            DispatchQueue.main.async { [weak self] in
-                self?.attachSeizedDevice(device)
-            }
-        } else {
-            rmDebug(String(format: "⚠️ FAILED to seize HID device (IOReturn=0x%X) — opening unseized", openResult))
-            if IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeNone)) == kIOReturnSuccess {
-                DispatchQueue.main.async { [weak self] in
-                    self?.attachSeizedDevice(device)
+            DispatchQueue.main.async {
+                guard let self = self, let lifecycle = self.lifecycle else {
+                    if opened { IOHIDDeviceClose(hid, IOOptionBits(kIOHIDOptionsTypeNone)) }
+                    return
                 }
+                if opened { self.openInterfaces[interface] = hid }
+                lifecycle.openCompleted(ticket: ticket, success: opened)
             }
         }
-    }
-
-    /// Register callbacks for an opened interface (main thread). The connection (and with it the
-    /// NEW-04 first-press filter) starts only at the FIRST interface — the remote mirrors buttons
-    /// across ~6 interfaces seized 150ms apart, and re-arming on each one would swallow a real
-    /// keypress made up to ~1s after connect.
-    private func attachSeizedDevice(_ device: IOHIDDevice) {
-        IOHIDDeviceRegisterInputValueCallback(device, inputValueCallback, Unmanaged.passUnretained(self).toOpaque())
-        IOHIDDeviceScheduleWithRunLoop(device, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
-        let isFirstInterface = devices.isEmpty
-        devices.append(device)
-        if isFirstInterface { pipeline.connectionStarted() }
     }
 
     func handleInputValue(_ value: IOHIDValue) {
@@ -189,13 +150,19 @@ class RemoteInputHandler {
         rmDebug(String(format: "🎮 HID event: page=0x%X usage=0x%X value=%d → %@",
                        usagePage, usage, intValue, identified ?? "<unmapped>"))
         guard let buttonName = identified else { return }
+        // Reports of an interface that is no longer attached (closed after its remote left)
+        // must not open a press.
+        let interface = hidInterfaceID(of: IOHIDElementGetDevice(element))
+        guard let device = attachedDevices[interface] else { return }
 
         onButtonActivity?()
 
         // Each (interface, element) is its own source: the pipeline collapses the remote's
-        // mirrored reports into one logical press (NEW-06) and acts on it.
-        let source = InputSource.hid(interface: Self.interfaceID(of: element), usagePage: usagePage, usage: usage)
-        let disposition = pipeline.handleHID(source: source, button: buttonName, phase: intValue == 1 ? .down : .up)
+        // mirrored reports into one logical press per physical remote (NEW-06, NEW-01).
+        let source = InputSource.hid(interface: interface, usagePage: usagePage, usage: usage)
+        let disposition = pipeline.handleHID(source: source, button: buttonName,
+                                             phase: intValue == 1 ? .down : .up, device: device)
+        if disposition == .logicalDown { lifecycle?.noteActivity(device) }
 
         // Volume keys on the Siri Remote also travel over BT AVRCP absolute-volume, which
         // coreaudiod honors below cghidEventTap. The revert guard stays armed while the key is
@@ -205,17 +172,6 @@ class RemoteInputHandler {
             if disposition == .logicalDown { VolumeRevertGuard.shared.remoteButtonPressed(direction) }
             if disposition == .logicalUp { VolumeRevertGuard.shared.remoteButtonReleased(direction) }
         }
-    }
-
-    /// IORegistry entry ID of the interface an element belongs to — stable while it is open,
-    /// and the same ID the NEW-01 probe lines log.
-    private static func interfaceID(of element: IOHIDElement) -> UInt64 {
-        let device = IOHIDElementGetDevice(element)
-        var entryID: UInt64 = 0
-        if IORegistryEntryGetRegistryEntryID(IOHIDDeviceGetService(device), &entryID) == KERN_SUCCESS {
-            return entryID
-        }
-        return UInt64(UInt(bitPattern: Unmanaged.passUnretained(device).toOpaque()))
     }
 }
 

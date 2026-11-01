@@ -14,7 +14,14 @@ import Foundation
 ///   after the first is a new first press even if the timer has not run yet (main thread busy),
 ///   in which case the overdue single fires first.
 /// - Buttons are independent; a third press after a double starts a new cycle.
+/// - Remotes are independent (NFR-07): a press on one remote never pairs with a press of the
+///   same button on another into a double click.
 public final class InputDoubleClickResolver {
+    private struct Key: Hashable {
+        let device: DeviceID
+        let button: String
+    }
+
     private final class Pending {
         let single: InputBinding
         let double: InputBinding
@@ -31,7 +38,7 @@ public final class InputDoubleClickResolver {
     public let interval: TimeInterval
     private let clock: MonotonicClock
     private let scheduler: InputScheduler
-    private var pending: [String: Pending] = [:]
+    private var pending: [Key: Pending] = [:]
 
     public var onFire: ((InputBinding) -> Void)?
     /// A parked single click was dropped (binding, reason) — for logging.
@@ -48,8 +55,10 @@ public final class InputDoubleClickResolver {
     public var hasPending: Bool { !pending.isEmpty }
 
     /// A logical press. `double == nil` means the button has no double-click mapping: fire now.
-    public func press(button: String, single: InputBinding, double: InputBinding?, at time: TimeInterval) {
-        if let parked = pending.removeValue(forKey: button) {
+    public func press(button: String, device: DeviceID = .unspecified,
+                      single: InputBinding, double: InputBinding?, at time: TimeInterval) {
+        let key = Key(device: device, button: button)
+        if let parked = pending.removeValue(forKey: key) {
             parked.task?.cancel()
             if time - parked.time < interval {
                 onFire?(parked.double)
@@ -65,16 +74,24 @@ public final class InputDoubleClickResolver {
         let parked = Pending(single: single, double: double, time: time)
         let delay = max(0, time + interval - clock.now)
         parked.task = scheduler.schedule(after: delay) { [weak self, weak parked] in
-            guard let self, let parked, self.pending[button] === parked else { return }
-            self.pending[button] = nil
+            guard let self, let parked, self.pending[key] === parked else { return }
+            self.pending[key] = nil
             self.onFire?(parked.single)
         }
-        pending[button] = parked
+        pending[key] = parked
     }
 
     public func cancelAll(reason: String) {
-        let dropped = pending.values
-        pending.removeAll()
+        drop(Array(pending.keys), reason: reason)
+    }
+
+    /// Drop only the clicks parked by one remote (that remote went away).
+    public func cancel(device: DeviceID, reason: String) {
+        drop(pending.keys.filter { $0.device == device }, reason: reason)
+    }
+
+    private func drop(_ keys: [Key], reason: String) {
+        let dropped = keys.sorted { ($0.device, $0.button) < ($1.device, $1.button) }.compactMap { pending.removeValue(forKey: $0) }
         for parked in dropped {
             parked.task?.cancel()
             onDrop?(parked.single, reason)

@@ -175,4 +175,42 @@ final class InputDedupTests: XCTestCase {
         XCTAssertEqual(d.process(ev(1, .up, 0.3, "siri")), .ignored)
         XCTAssertEqual(d.process(ev(1, .down, 0.4, "siri")), .logicalDown)
     }
+
+    // MARK: Per physical device (NEW-01 / NFR-07)
+
+    private func ev(_ device: String, _ iface: UInt64, _ phase: InputPhase, _ time: TimeInterval) -> InputEvent {
+        InputEvent(source: .hid(interface: iface, usagePage: 0x0C, usage: 0x40), button: "menu", phase: phase,
+                   time: time, device: DeviceID(device))
+    }
+
+    /// Two remotes pressing the same button: two presses (a button-name-only key merged them,
+    /// and B's down inside A's press was taken for a mirror).
+    func testSameButtonOnTwoDevicesIsTwoPresses() {
+        let d = InputDeduplicator()
+        XCTAssertEqual(d.process(ev("A", 1, .down, 0)), .logicalDown)
+        XCTAssertEqual(d.process(ev("B", 11, .down, 0.01)), .logicalDown)
+        XCTAssertEqual(d.process(ev("A", 1, .up, 0.05)), .logicalUp)
+        XCTAssertTrue(d.isDown("menu", device: DeviceID("B")))
+        XCTAssertEqual(d.process(ev("B", 11, .up, 0.06)), .logicalUp)
+    }
+
+    /// Right after A's press ends, a down from B is B's press, not a late mirror of A's.
+    func testOtherDeviceRightAfterAPressIsNotAMirror() {
+        let d = InputDeduplicator()
+        _ = d.process(ev("A", 1, .down, 0))
+        _ = d.process(ev("A", 1, .up, 0.05))
+        XCTAssertEqual(d.process(ev("B", 11, .down, 0.051)), .logicalDown)
+    }
+
+    func testReleaseAllForOneDeviceKeepsTheOthers() {
+        let d = InputDeduplicator()
+        _ = d.process(ev("A", 1, .down, 0))
+        _ = d.process(ev("B", 11, .down, 0))
+        XCTAssertEqual(d.releaseAll(device: DeviceID("A"), at: 1), [
+            InputLogicalEvent(button: "menu", phase: .up, time: 1, cause: .disconnected, device: DeviceID("A")),
+        ])
+        XCTAssertTrue(d.isDown("menu", device: DeviceID("B")))
+        XCTAssertEqual(d.process(ev("A", 1, .up, 1.1)), .ignored, "stale up of the gone remote")
+        XCTAssertEqual(d.releaseAll(at: 2).map(\.device), [DeviceID("B")])
+    }
 }
