@@ -6,6 +6,7 @@
 //
 
 import AppKit
+import ServiceManagement
 import WandCore
 
 /// The menu bar item: template icon, 8 pt orange dot while a permission is missing, and the
@@ -33,7 +34,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         menu.delegate = self
         menu.autoenablesItems = false
         if let button = statusItem?.button {
-            button.image = StatusIcon.make()
+            button.image = StatusIcon.make(knockout: false)
             button.title = ""
         }
         statusItem?.menu = menu
@@ -69,12 +70,15 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
 
     private func setBadge(_ visible: Bool, on button: NSStatusBarButton) {
         if visible, badge == nil {
-            let dot = StatusIcon.makeBadge()
-            dot.frame.origin = StatusIcon.badgeOrigin(in: button.bounds, flipped: button.isFlipped)
-            dot.autoresizingMask = [.minXMargin, .minYMargin]
+            // The icon gets a 1.5 pt hole around the dot so the two read as separate shapes.
+            button.image = StatusIcon.make(knockout: true)
+            let dot = StatusBadgeView()
+            dot.frame = StatusIcon.badgeFrame(in: button.bounds, flipped: button.isFlipped)
+            dot.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
             button.addSubview(dot)
             badge = dot
-        } else if !visible {
+        } else if !visible, badge != nil {
+            button.image = StatusIcon.make(knockout: false)
             badge?.removeFromSuperview()
             badge = nil
         }
@@ -114,14 +118,10 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
         menu.addItem(actionItem(tr("menu.openPanel"), #selector(openPanel), key: ","))
-        menu.addItem(actionItem(tr("menu.pairingGuide"), #selector(openOnboarding)))
+        menu.addItem(actionItem(tr("menu.pairingSetup"), #selector(openOnboarding)))
 
         menu.addItem(.separator())
-        // FEAT-03 placeholder: shown, not functional yet.
-        let login = NSMenuItem(title: tr("menu.launchAtLogin"), action: nil, keyEquivalent: "")
-        login.isEnabled = false
-        login.state = .off
-        menu.addItem(login)
+        menu.addItem(launchAtLoginItem())
         let debugOn = WandLog.isEnabled(.trace)
         let debug = actionItem(tr("menu.debugLog"), #selector(toggleDebugLogging))
         debug.state = debugOn ? .on : .off
@@ -130,6 +130,35 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
         menu.addItem(actionItem(tr("menu.quit"), #selector(quit), key: "q"))
+    }
+
+    /// Launch at Login shows the real registration (switching it is FEAT-03, a later batch):
+    /// on when registered, "(Pending Approval)" opening Login Items settings, a tooltip when
+    /// Wand is not in /Applications.
+    private func launchAtLoginItem() -> NSMenuItem {
+        let registration: LaunchAtLoginItem.Registration
+        if #available(macOS 13.0, *) {
+            switch SMAppService.mainApp.status {
+            case .enabled: registration = .enabled
+            case .requiresApproval: registration = .requiresApproval
+            default: registration = .notRegistered
+            }
+        } else {
+            registration = .unsupported
+        }
+        let state = LaunchAtLoginItem(registration: registration,
+                                      inApplicationsFolder: Bundle.main.bundlePath.hasPrefix("/Applications/"))
+        let title = tr("menu.launchAtLogin") + (state.pendingApproval ? tr("menu.launchAtLogin.pending") : "")
+        let item = NSMenuItem(title: title, action: state.pendingApproval ? #selector(openLoginItems) : nil, keyEquivalent: "")
+        item.target = self
+        item.isEnabled = state.isEnabled
+        item.state = state.isOn ? .on : .off
+        if state.needsApplicationsFolder { item.toolTip = tr("menu.launchAtLogin.needsApplications") }
+        return item
+    }
+
+    @objc private func openLoginItems() {
+        if #available(macOS 13.0, *) { SMAppService.openSystemSettingsLoginItems() }
     }
 
     private func actionItem(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
@@ -193,8 +222,14 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
 enum StatusIcon {
     /// Procedurally drawn Siri Remote silhouette — a tall rounded body with the trackpad punched
     /// out near the top (even-odd fill). A template image, so macOS tints it for the menu bar.
-    static func make() -> NSImage {
-        let pt: CGFloat = 18
+    static let imageSize: CGFloat = 18
+    static let badgeSize: CGFloat = 8
+    /// Badge center in the (flipped) icon image: just right of the body's top corner.
+    private static let badgeCenter = CGPoint(x: 16, y: 4)
+    private static let knockoutRadius: CGFloat = 4 + 1.5
+
+    static func make(knockout: Bool) -> NSImage {
+        let pt: CGFloat = imageSize
         let image = NSImage(size: NSSize(width: pt, height: pt), flipped: true) { rect in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
             let s = rect.width
@@ -214,28 +249,32 @@ enum StatusIcon {
 
             ctx.addPath(path)
             ctx.fillPath(using: .evenOdd)
+            if knockout {
+                ctx.setBlendMode(.clear)
+                ctx.fillEllipse(in: CGRect(x: badgeCenter.x - knockoutRadius, y: badgeCenter.y - knockoutRadius,
+                                           width: 2 * knockoutRadius, height: 2 * knockoutRadius))
+            }
             return true
         }
         image.isTemplate = true
         return image
     }
 
-    static let badgeSize: CGFloat = 8
-
-    /// The 8 pt orange dot: a layer-backed subview, never drawn into the template image.
-    static func makeBadge() -> NSView {
-        let dot = NSView(frame: NSRect(x: 0, y: 0, width: badgeSize, height: badgeSize))
-        dot.wantsLayer = true
-        dot.layer?.cornerRadius = badgeSize / 2
-        dot.layer?.backgroundColor = NSColor.systemOrange.cgColor
-        dot.setAccessibilityElement(false)
-        return dot
+    /// Where the 8 pt dot goes in a button that centers the icon image.
+    static func badgeFrame(in bounds: NSRect, flipped: Bool) -> NSRect {
+        let imageOrigin = CGPoint(x: bounds.midX - imageSize / 2, y: (bounds.height - imageSize) / 2)
+        let centerFromTop = imageOrigin.y + badgeCenter.y
+        let center = CGPoint(x: imageOrigin.x + badgeCenter.x, y: flipped ? centerFromTop : bounds.height - centerFromTop)
+        return NSRect(x: center.x - badgeSize / 2, y: center.y - badgeSize / 2, width: badgeSize, height: badgeSize)
     }
+}
 
-    /// Top-right of the icon.
-    static func badgeOrigin(in bounds: NSRect, flipped: Bool) -> NSPoint {
-        let x = bounds.midX + 2
-        return NSPoint(x: x, y: flipped ? 2 : bounds.height - badgeSize - 2)
+/// The 8 pt orange permission dot: its own view over the template icon (never drawn into it),
+/// #E07B00 light / #FF9F0A dark.
+final class StatusBadgeView: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        WandColors.badge.setFill()
+        NSBezierPath(ovalIn: bounds).fill()
     }
 }
 
@@ -254,6 +293,7 @@ final class RemoteRowView: NSView {
         name.font = .systemFont(ofSize: 13, weight: .medium)
         name.textColor = entry.isConnected ? .labelColor : .secondaryLabelColor
         name.lineBreakMode = .byTruncatingTail
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let subText = [entry.model.modelNumber, status.displayText].compactMap { $0 }.joined(separator: " · ")
         let sub = NSTextField(labelWithString: subText)
         sub.font = .systemFont(ofSize: 11)
@@ -281,11 +321,10 @@ final class RemoteRowView: NSView {
         ]
         // Battery only for connected remotes; "Battery unavailable" until FEAT-07 can read it.
         if entry.isConnected {
-            let battery = NSTextField(labelWithString: entry.battery.displayText)
-            battery.font = .monospacedDigitSystemFont(ofSize: entry.battery == .unavailable ? 11 : 11.5, weight: .regular)
-            battery.textColor = entry.battery.isLow ? .systemOrange : .secondaryLabelColor
+            let battery = BatteryView(entry.battery)
             battery.translatesAutoresizingMaskIntoConstraints = false
             battery.setContentCompressionResistancePriority(.required, for: .horizontal)
+            battery.setContentHuggingPriority(.required, for: .horizontal)
             addSubview(battery)
             constraints += [
                 battery.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
@@ -304,6 +343,51 @@ final class RemoteRowView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+}
+
+/// Battery: 22 × 11 icon, 5 pt gap, "78%" (11.5 secondary); below 20 % an orange icon and
+/// "15% · Low" in the warning text color; "Battery unavailable" (11 secondary) without a reading.
+final class BatteryView: NSView {
+    private let battery: RemoteBattery
+    private let label: NSTextField
+
+    init(_ battery: RemoteBattery) {
+        self.battery = battery
+        label = NSTextField(labelWithString: battery.displayText)
+        super.init(frame: .zero)
+        let hasReading = battery != .unavailable
+        label.font = .monospacedDigitSystemFont(ofSize: hasReading ? 11.5 : 11, weight: .regular)
+        label.textColor = battery.isLow ? WandColors.warnText : .secondaryLabelColor
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: hasReading ? 27 : 0),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor),
+            label.topAnchor.constraint(equalTo: topAnchor),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard case .percent(let percent) = battery else { return }
+        let color: NSColor = battery.isLow ? .systemOrange : .secondaryLabelColor
+        let icon = NSRect(x: 0.6, y: (bounds.height - 11) / 2 + 0.6, width: 18, height: 9.8)
+        let outline = NSBezierPath(roundedRect: icon, xRadius: 2.6, yRadius: 2.6)
+        color.setStroke()
+        outline.lineWidth = 1.1
+        outline.stroke()
+        color.setFill()
+        let level = max(1.5, 14.6 * CGFloat(min(100, max(0, percent))) / 100)
+        NSBezierPath(roundedRect: NSRect(x: 2.2, y: icon.minY + 1.6, width: level, height: 6.6), xRadius: 1.4, yRadius: 1.4).fill()
+        let nub = NSBezierPath()
+        nub.move(to: NSPoint(x: 20.3, y: icon.midY - 1.7))
+        nub.line(to: NSPoint(x: 20.3, y: icon.midY + 1.7))
+        nub.lineWidth = 1.4
+        nub.lineCapStyle = .round
+        nub.stroke()
+    }
 }
 
 /// The small remote body: black for 1st gen, aluminium for 2nd / 3rd gen (real-world colors,
@@ -428,7 +512,8 @@ final class PermissionPromptView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let box = NSBezierPath(roundedRect: bounds.insetBy(dx: 5, dy: 1), xRadius: 5, yRadius: 5)
+        // 2 pt above and below: 4 pt between two prompts (design QA M7).
+        let box = NSBezierPath(roundedRect: bounds.insetBy(dx: 5, dy: 2), xRadius: 5, yRadius: 5)
         (hovered ? NSColor.selectedContentBackgroundColor : NSColor.systemOrange.withAlphaComponent(0.10)).setFill()
         box.fill()
     }

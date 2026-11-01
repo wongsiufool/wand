@@ -127,3 +127,29 @@ enum SystemSettings {
         }
     }
 }
+
+/// Text colors that keep 4.5:1 on window / card backgrounds (design QA O2). Icons and dots keep
+/// the system colors; colored text uses these.
+enum WandColors {
+    private static func dynamic(light: UInt32, dark: UInt32) -> NSColor {
+        func color(_ hex: UInt32) -> NSColor {
+            NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                    blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+        }
+        return NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? color(dark) : color(light)
+        }
+    }
+
+    static let okText = dynamic(light: 0x1A7F37, dark: 0x4CD964)
+    static let warnText = dynamic(light: 0x8A4B00, dark: 0xFFCB70)
+    static let accentText = dynamic(light: 0x0060CC, dark: 0x5EAEFF)
+    /// Grouped card: controlBackgroundColor in light mode, window color + 5 % white in dark.
+    static let cardBackground = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 0x2A / 255.0, green: 0x2A / 255.0, blue: 0x2D / 255.0, alpha: 1)
+            : NSColor.controlBackgroundColor
+    }
+    /// Menu bar permission dot (design QA M5).
+    static let badge = dynamic(light: 0xE07B00, dark: 0xFF9F0A)
+}

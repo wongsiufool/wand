@@ -185,14 +185,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             appStatus?.permissionChanged(status)
         }
         monitor.onTapRetry = { [weak appStatus] in appStatus?.tapRetried(attempts: $0) }
-        menuBarManager.onSamplePermissions = { [weak monitor] in monitor?.sampleNow(retry: false) }
         menuBarManager.onRetryEventTap = { [weak monitor] in monitor?.sampleNow(retry: true) }
         monitor.start()
         permissionMonitor = monitor
 
         // FEAT-04: the checklist opens by itself on the first launch only.
         if !UserDefaults.standard.bool(forKey: OnboardingWindowController.shownKey) {
-            menuBarManager.showOnboarding()
+            menuBarManager.showOnboarding(mode: .welcome)
         }
 
         // Install the CoreAudio volume listener + baseline now, so the first remote volume
