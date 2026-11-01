@@ -78,6 +78,18 @@ public enum ActionHold {
         return keyCode == ActionKeyCode.function || ActionKeyCode.modifierFlag(of: keyCode) != nil
     }
 
+    /// Words of a search for voice input (design ② "搜到语音类动作时默认切到「按住」").
+    public static let voiceQueryWords = ["语音", "听写", "voice", "dictation", "dictate"]
+
+    /// The action picker's search is for voice input: it contains a voice word, or is the start
+    /// of one (at least two characters, or one CJK character).
+    public static func isVoiceQuery(_ query: String) -> Bool {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return false }
+        let longEnough = q.count >= 2 || q.unicodeScalars.contains { $0.value > 0x2E80 }
+        return voiceQueryWords.contains { q.contains($0) || (longEnough && $0.hasPrefix(q)) }
+    }
+
     /// The keys to hold for a tap command (derived from it, so keyboard-layout resolution and
     /// learned key codes are shared): its modifiers first (as left modifier keys), then the key
     /// itself; a lone modifier holds that physical modifier; Fn holds the function flag; a

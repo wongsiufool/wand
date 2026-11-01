@@ -271,7 +271,7 @@
 "picker.categories.a11y" = "Categories";
 "picker.actions.a11y" = "Actions";
 "picker.current" = "Current";
-"picker.footer" = "↩ Choose · ↑↓ Move · esc Close · ⌘1–8 Categories";
+"picker.footer" = "↩ Choose · ↑↓ Move · esc Close";
 "picker.category.common" = "Common";
 "picker.category.functionKeys" = "Function Keys";
 "picker.category.navigation" = "Arrows & Paging";
@@ -403,3 +403,17 @@
 "settings.repeat" = "Hold to Repeat";
 "settings.repeat.detail" = "The delay and rate of Repeat follow your keyboard settings.";
 "settings.repeat.button" = "Keyboard Settings…";
+"picker.footer.full" = "↩ Choose · ↑↓ Move · esc Close · ⌘1–8 Categories";
+"picker.voiceTip" = "Voice input usually uses Hold: press the remote key to start dictating, release to stop. Switched to Hold for you.";
+"picker.modeHelp.tap" = "Tap: one press of the remote key sends the target key once.";
+"picker.modeHelp.hold" = "Hold: the target key stays down while the remote key is held, and is released when you let go.";
+"picker.modeHelp.repeat" = "Hold: runs once on press, then repeats at your keyboard repeat rate while held.";
+"inspector.default.mode" = "Default: %1$@ · %2$@";
+"action.short.leftCtrl" = "Left ⌃";
+"action.short.rightCtrl" = "Right ⌃";
+"action.short.leftCmd" = "Left ⌘";
+"action.short.rightCmd" = "Right ⌘";
+"action.short.leftOpt" = "Left ⌥";
+"action.short.rightOpt" = "Right ⌥";
+"action.short.leftShift" = "Left ⇧";
+"action.short.rightShift" = "Right ⇧";
