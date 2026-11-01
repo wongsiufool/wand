@@ -191,7 +191,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         // FEAT-04: the checklist opens by itself on the first launch only.
         if !UserDefaults.standard.bool(forKey: OnboardingWindowController.shownKey) {
-            menuBarManager.showOnboarding()
+            menuBarManager.showOnboarding(mode: .welcome)
         }
 
         // Install the CoreAudio volume listener + baseline now, so the first remote volume

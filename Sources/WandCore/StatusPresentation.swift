@@ -178,7 +178,9 @@ public struct OnboardingRemoteProgress: Equatable {
 
 public struct OnboardingChecklist: Equatable {
     public enum Status: Equatable {
-        case granted, notGranted, tapNotRunning, checking, ready
+        /// `waitingForRemote`: no remote connected yet (design QA O10); `checking`: connected,
+        /// buttons / touch not seen yet.
+        case granted, notGranted, tapNotRunning, waitingForRemote, checking, ready
     }
 
     public enum Button: Equatable {
@@ -198,6 +200,8 @@ public struct OnboardingChecklist: Equatable {
         case touchReceived
         case swipePrompt
         case touchPending
+        /// No remote yet: battery is checked after connecting (design QA O3).
+        case batteryPending
         case battery(RemoteBattery)
     }
 
@@ -256,15 +260,17 @@ public struct OnboardingChecklist: Equatable {
             steps.append(progress.firstButton.map { (.ok, .keyReceived($0)) } ?? (.todo, .keysPending))
             steps.append(progress.touchSeen ? (.ok, .touchReceived) : (.todo, .touchPending))
         }
-        if case .percent = progress.battery {
+        if progress.model == nil {
+            steps.append((.todo, .batteryPending))
+        } else if case .percent = progress.battery {
             steps.append((progress.battery.isLow ? .warn : .ok, .battery(progress.battery)))
         } else {
             steps.append((.todo, .battery(.unavailable)))
         }
+        // "Pairing Guide…" stays in every state, in the same place (design QA O5).
         let ready = progress.model != nil && progress.firstButton != nil && progress.touchSeen
-        remote = ready
-            ? Row(state: .ok, status: .ready, button: nil, steps: steps)
-            : Row(state: .wait, status: .checking, button: .pairingGuide, steps: steps)
+        let status: Status = ready ? .ready : progress.model == nil ? .waitingForRemote : .checking
+        remote = Row(state: ready ? .ok : .wait, status: status, button: .pairingGuide, steps: steps)
 
         footer = !(ax && im == .granted) ? .requiredMissing : (tap ? .allDone : .requiredDoneTapPending)
     }
@@ -293,5 +299,67 @@ public enum PermissionBanner: Equatable {
         case .accessibility, .both: return .accessibility
         case .inputMonitoring: return .inputMonitoring
         }
+    }
+}
+
+// MARK: - Onboarding window footer (design QA O4 / O6 / O11 / D2)
+
+/// How the checklist window was opened: by itself on the first launch, or from the menu's
+/// "Pairing & Setup…".
+public enum OnboardingMode: Equatable {
+    case welcome, setup
+}
+
+public struct OnboardingFooterButtons: Equatable {
+    /// The default (right, Return) button.
+    public enum Primary: Equatable { case getStarted, done }
+
+    /// "Not Now" on the left.
+    public let showsLater: Bool
+    public let primary: Primary
+    public let primaryEnabled: Bool
+    /// The "come back from Pairing & Setup…" sentence after the first-press note.
+    public let showsReturnHint: Bool
+
+    public init(showsLater: Bool, primary: Primary, primaryEnabled: Bool, showsReturnHint: Bool) {
+        self.showsLater = showsLater
+        self.primary = primary
+        self.primaryEnabled = primaryEnabled
+        self.showsReturnHint = showsReturnHint
+    }
+
+    public init(mode: OnboardingMode, footer: OnboardingChecklist.Footer) {
+        switch mode {
+        case .setup:
+            // ⑫+ from the menu: only "Done", no return hint.
+            self.init(showsLater: false, primary: .done, primaryEnabled: true, showsReturnHint: false)
+        case .welcome:
+            // "Get Started" waits for both permissions (the tap may still be down); "Not Now"
+            // goes once everything is ready.
+            self.init(showsLater: footer != .allDone, primary: .getStarted,
+                      primaryEnabled: footer != .requiredMissing, showsReturnHint: true)
+        }
+    }
+}
+
+// MARK: - Launch at Login menu item (display only; FEAT-03 is a later batch)
+
+public struct LaunchAtLoginItem: Equatable {
+    /// `SMAppService.mainApp.status`, reduced; `.unsupported` before macOS 13.
+    public enum Registration: Equatable { case enabled, requiresApproval, notRegistered, unsupported }
+
+    public let isOn: Bool
+    public let isEnabled: Bool
+    /// Append "(Pending Approval)"; clicking opens System Settings ▸ Login Items.
+    public let pendingApproval: Bool
+    /// Wand must be in /Applications before it can be registered.
+    public let needsApplicationsFolder: Bool
+
+    public init(registration: Registration, inApplicationsFolder: Bool) {
+        isOn = registration == .enabled
+        pendingApproval = registration == .requiresApproval
+        needsApplicationsFolder = !inApplicationsFolder && registration != .enabled
+        // Only "pending approval" does something today; switching on / off is FEAT-03.
+        isEnabled = pendingApproval
     }
 }

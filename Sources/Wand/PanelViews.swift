@@ -16,12 +16,6 @@ final class PermissionBannerView: NSView {
     private let button: NSButton
     private var pane: PermissionPrompt?
 
-    /// Darkened / lightened orange so the text keeps 4.5:1 on the soft orange background.
-    private static let warnText = NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor(srgbRed: 1.0, green: 0.80, blue: 0.44, alpha: 1)
-            : NSColor(srgbRed: 0.54, green: 0.29, blue: 0.0, alpha: 1)
-    }
 
     init() {
         button = NSButton(title: tr("onboarding.openSettings"), target: nil, action: nil)
@@ -71,10 +65,10 @@ final class PermissionBannerView: NSView {
         case .both: title = tr("panel.perm.both.title"); body = tr("panel.perm.ax.body")
         }
         let string = NSMutableAttributedString(string: title, attributes: [
-            .font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: Self.warnText,
+            .font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: WandColors.warnText,
         ])
         string.append(NSAttributedString(string: tr("panel.perm.separator") + body, attributes: [
-            .font: NSFont.systemFont(ofSize: 12), .foregroundColor: Self.warnText,
+            .font: NSFont.systemFont(ofSize: 12), .foregroundColor: WandColors.warnText,
         ]))
         text.attributedStringValue = string
         setAccessibilityLabel(title + " " + body)

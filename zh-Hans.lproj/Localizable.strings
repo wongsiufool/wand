@@ -1,7 +1,6 @@
 /* 菜单栏 */
 "menu.title" = "Siri 遥控器";
 "menu.openPanel" = "打开遥控器面板…";
-"menu.pairingGuide" = "配对指南…";
 "menu.quit" = "退出 Wand";
 "status.connected" = "状态：已连接 ✓";
 "status.disconnected" = "状态：未连接";
@@ -136,7 +135,7 @@
 "menu.grantAX" = "授权辅助功能…";
 "menu.grantAX.detail" = "未授权时 Wand 无法发送按键或移动光标。";
 "menu.grantIM" = "授权输入监控…";
-"menu.grantIM.detail" = "未授权时 Wand 读不到遥控器按键，也拦截不了媒体键。";
+"menu.grantIM.detail" = "未授权时 Wand 读不到遥控器按键和媒体键。";
 "remote.name.a1513" = "Siri Remote 第一代";
 "remote.name.a2540" = "Siri Remote 第二代";
 "remote.name.a2854" = "Siri Remote 第三代";
@@ -176,19 +175,19 @@
 "onboarding.value.permissionGranted" = "已授权（IOHIDCheckAccess）";
 "onboarding.value.tapFailed" = "创建失败，5 秒后自动重试 · 第 %d 次";
 "onboarding.value.tapWaitingAX" = "等待辅助功能授权";
-"onboarding.value.waitingForDevice" = "等待连接…";
+"onboarding.step.waitingDevice" = "等待连接…";
 "onboarding.value.keyReceived" = "已收到：%@";
 "onboarding.value.pressAnyKey" = "请按遥控器上任意键…";
-"onboarding.value.afterConnect" = "连接后检查";
+"onboarding.step.afterConnect" = "连接后检查";
 "onboarding.value.touchReceived" = "已收到触摸";
 "onboarding.touchPrompt" = "请在遥控器触控板上滑动一下…";
 "onboarding.value.batteryUnavailable" = "不可用（这台遥控器不报告电量）";
 "onboarding.firstKeyIgnored" = "刚连接的 2 秒内，第一次按键会被忽略，以免配对握手误触发；再按一次即可。";
 "onboarding.later" = "稍后再说";
 "onboarding.start" = "开始使用";
-"onboarding.footer.missing" = "辅助功能和输入监控是必需项";
+"onboarding.requiredHint" = "辅助功能和输入监控是必需项";
 "onboarding.footer.tapPending" = "必需项已完成；媒体键拦截可稍后处理";
-"onboarding.footer.done" = "全部就绪";
+"onboarding.allReady" = "全部就绪";
 "notify.lostAX" = "Wand 失去了辅助功能权限";
 "notify.lostIM" = "Wand 失去了输入监控权限";
 "notify.body" = "映射暂不生效。点按菜单栏里的 Wand 图标重新授权。";
@@ -214,3 +213,12 @@
 "alert.text.newline.shiftReturn" = "换行时发送 Shift+回车（聊天应用里不会把消息拆开发出）";
 "alert.app.loading" = "正在读取应用列表…";
 "panel.perm.separator" = "：";
+
+/* 设计走查（菜单 / 引导） */
+"menu.pairingSetup" = "配对与检查…";
+"onboarding.menu.title" = "配对与检查";
+"onboarding.menu.done" = "完成";
+"onboarding.waiting" = "等待连接";
+"onboarding.returnHint" = "以后可从菜单栏「配对与检查…」回到这里。";
+"menu.launchAtLogin.pending" = "（待批准）";
+"menu.launchAtLogin.needsApplications" = "将 Wand 移到“应用程序”文件夹后可用";

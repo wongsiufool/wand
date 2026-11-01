@@ -321,16 +321,16 @@ class MenuBarManager {
         MappingConfigStore.saveAppActions(appActions, to: UserDefaults.standard)
     }
     
-    /// First-run checklist (FEAT-04); also what the menu's "Pairing Guide…" opens. Its
+    /// First-run checklist (FEAT-04); also what the menu's "Pairing & Setup…" opens. Its
     /// "Pairing Guide…" button opens the detailed pairing steps.
-    func showOnboarding() {
+    func showOnboarding(mode: OnboardingMode = .setup) {
         if onboardingController == nil {
             let controller = OnboardingWindowController(status: appStatus)
             controller.onRetryEventTap = { [weak self] in self?.onRetryEventTap?() }
             controller.onOpenPairingGuide = { [weak self] in self?.showPairingGuide() }
             onboardingController = controller
         }
-        onboardingController?.show()
+        onboardingController?.show(mode: mode)
     }
 
     private func showPairingGuide() {

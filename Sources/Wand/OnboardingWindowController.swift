@@ -8,18 +8,19 @@
 import AppKit
 import WandCore
 
-/// 640 × 680, not resizable. Every row follows `AppStatus` live (the permission monitor samples
+/// 640 × 600, not resizable, content top-aligned. Every row follows `AppStatus` live (the permission monitor samples
 /// every second). Opens on first launch and from the menu's "Pairing Guide…"; asks for
 /// notification permission the first time it appears, so a later "permission lost" notice can
 /// be shown.
 final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
-    static let size = NSSize(width: 640, height: 680)
+    static let size = NSSize(width: 640, height: 600)
     /// UserDefaults flag: the window has been shown once (first-launch auto-open).
     static let shownKey = "onboardingShown"
 
     private let status: AppStatus
     private let content = OnboardingContentView()
     private var shownChecklist: OnboardingChecklist?
+    private var mode: OnboardingMode = .welcome
 
     /// "Try Again" on the event tap.
     var onRetryEventTap: (() -> Void)?
@@ -51,13 +52,24 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         NotificationCenter.default.removeObserver(self)
     }
 
-    func show() {
+    /// `.welcome` on the first launch ("Welcome to Wand", Not Now / Get Started); `.setup` from
+    /// the menu's "Pairing & Setup…" (that title, Done only).
+    func show(mode: OnboardingMode) {
         UserDefaults.standard.set(true, forKey: Self.shownKey)
-        refresh()
+        prepare(mode: mode)
         NSApp.activate(ignoringOtherApps: true)
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
         PermissionNotifier.requestAuthorizationIfNeeded()
+    }
+
+    /// Title, footer and rows for `mode`, without showing the window.
+    func prepare(mode: OnboardingMode) {
+        self.mode = mode
+        window?.title = tr(mode == .welcome ? "onboarding.windowTitle" : "onboarding.menu.title")
+        content.setMode(mode)
+        shownChecklist = nil
+        refresh()
     }
 
     @objc private func refresh() {
@@ -65,7 +77,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
                                             remote: status.onboardingProgress)
         guard checklist != shownChecklist else { return }
         shownChecklist = checklist
-        content.render(checklist)
+        content.render(checklist, buttons: OnboardingFooterButtons(mode: mode, footer: checklist.footer))
     }
 
     private func handle(_ button: OnboardingChecklist.Button) {
@@ -89,13 +101,17 @@ final class OnboardingContentView: NSView {
     private let group = GroupBoxView()
     private let rowsStack = NSStackView()
     private let footerText = NSTextField(labelWithString: "")
+    private let title = NSTextField(labelWithString: "")
+    private var later: NSButton!
+    private var start: NSButton!
+    private var note: NSTextField!
 
     override var isFlipped: Bool { true }
 
     init() {
         super.init(frame: NSRect(origin: .zero, size: OnboardingWindowController.size))
 
-        let title = NSTextField(labelWithString: tr("onboarding.title"))
+        title.stringValue = tr("onboarding.title")
         title.font = .systemFont(ofSize: 22, weight: .bold)
         let subtitle = NSTextField(wrappingLabelWithString: tr("onboarding.subtitle"))
         subtitle.font = .systemFont(ofSize: 13)
@@ -111,28 +127,28 @@ final class OnboardingContentView: NSView {
         noteIcon.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)
         noteIcon.contentTintColor = .secondaryLabelColor
         noteIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
-        let note = NSTextField(wrappingLabelWithString: tr("onboarding.firstKeyIgnored"))
+        note = NSTextField(wrappingLabelWithString: tr("onboarding.firstKeyIgnored"))
         note.font = .systemFont(ofSize: 12)
         note.textColor = .secondaryLabelColor
 
         let footerLine = SeparatorLineView()
-        let later = NSButton(title: tr("onboarding.later"), target: self, action: #selector(later(_:)))
+        later = NSButton(title: tr("onboarding.later"), target: self, action: #selector(laterPressed(_:)))
         later.bezelStyle = .rounded
-        let start = NSButton(title: tr("onboarding.start"), target: self, action: #selector(start(_:)))
+        start = NSButton(title: tr("onboarding.start"), target: self, action: #selector(startPressed(_:)))
         start.bezelStyle = .rounded
-        start.keyEquivalent = "\r"
+        start.keyEquivalent = "\r"   // default button (design QA O6)
         footerText.font = .systemFont(ofSize: 12)
         footerText.textColor = .secondaryLabelColor
         footerText.alignment = .right
         footerText.lineBreakMode = .byTruncatingTail
         footerText.setContentHuggingPriority(.defaultLow, for: .horizontal)
         footerText.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        for button in [later, start] {
+        for button in [later!, start!] {
             button.setContentHuggingPriority(.required, for: .horizontal)
             button.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
 
-        for view in [title, subtitle, group, noteIcon, note, footerLine, later, start, footerText] as [NSView] {
+        for view in [title, subtitle, group, noteIcon, note!, footerLine, later!, start!, footerText] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -175,7 +191,17 @@ final class OnboardingContentView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    func render(_ checklist: OnboardingChecklist) {
+    func setMode(_ mode: OnboardingMode) {
+        title.stringValue = tr(mode == .welcome ? "onboarding.title" : "onboarding.menu.title")
+    }
+
+    func render(_ checklist: OnboardingChecklist, buttons: OnboardingFooterButtons) {
+        later.isHidden = !buttons.showsLater
+        start.title = tr(buttons.primary == .getStarted ? "onboarding.start" : "onboarding.menu.done")
+        start.isEnabled = buttons.primaryEnabled
+        let hint = tr("onboarding.returnHint")
+        let separator = hint.unicodeScalars.first.map { $0.isASCII } == true ? " " : ""
+        note.stringValue = tr("onboarding.firstKeyIgnored") + (buttons.showsReturnHint ? separator + hint : "")
         rowsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let rows: [(String, String, OnboardingChecklist.Row)] = [
             (tr("onboarding.ax.title"), tr("onboarding.ax.detail"), checklist.accessibility),
@@ -191,9 +217,9 @@ final class OnboardingContentView: NSView {
             view.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
         }
         switch checklist.footer {
-        case .requiredMissing: footerText.stringValue = tr("onboarding.footer.missing")
+        case .requiredMissing: footerText.stringValue = tr("onboarding.requiredHint")
         case .requiredDoneTapPending: footerText.stringValue = tr("onboarding.footer.tapPending")
-        case .allDone: footerText.stringValue = tr("onboarding.footer.done")
+        case .allDone: footerText.stringValue = tr("onboarding.allReady")
         }
     }
 
@@ -202,8 +228,8 @@ final class OnboardingContentView: NSView {
         dirtyRect.fill()
     }
 
-    @objc private func later(_ sender: Any?) { onLater?() }
-    @objc private func start(_ sender: Any?) { onStart?() }
+    @objc private func laterPressed(_ sender: Any?) { onLater?() }
+    @objc private func startPressed(_ sender: Any?) { onStart?() }
 }
 
 /// One checklist row: state icon, title · status, explanation, optional button, sub-steps.
@@ -225,6 +251,11 @@ final class OnboardingRowView: NSView {
         let explanation = NSTextField(wrappingLabelWithString: detail)
         explanation.font = .systemFont(ofSize: 12)
         explanation.textColor = .secondaryLabelColor
+        // The title column gives way; the button keeps its content width (design QA O1).
+        for label in [heading, explanation] {
+            label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
         for view in [icon, heading, explanation] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
@@ -247,6 +278,7 @@ final class OnboardingRowView: NSView {
             control.controlSize = .small
             control.font = .systemFont(ofSize: 12)
             control.translatesAutoresizingMaskIntoConstraints = false
+            control.setContentHuggingPriority(.required, for: .horizontal)
             control.setContentCompressionResistancePriority(.required, for: .horizontal)
             addSubview(control)
             constraints += [
@@ -268,7 +300,7 @@ final class OnboardingRowView: NSView {
             key.font = .systemFont(ofSize: 12, weight: .medium)
             let value = NSTextField(wrappingLabelWithString: Self.stepValue(step))
             value.font = .systemFont(ofSize: 12)
-            value.textColor = state == .warn ? .systemOrange : state == .wait ? .controlAccentColor : .secondaryLabelColor
+            value.textColor = state == .warn ? WandColors.warnText : state == .wait ? WandColors.accentText : .secondaryLabelColor
             for view in [dot, key, value] {
                 view.translatesAutoresizingMaskIntoConstraints = false
                 addSubview(view)
@@ -312,10 +344,11 @@ final class OnboardingRowView: NSView {
         case .granted: statusText = tr("onboarding.status.granted")
         case .notGranted: statusText = tr("onboarding.status.notGranted")
         case .tapNotRunning: statusText = tr("perm.tapNotRunning")
+        case .waitingForRemote: statusText = tr("onboarding.waiting")
         case .checking: statusText = tr("onboarding.status.checking")
         case .ready: statusText = tr("onboarding.status.ready")
         }
-        let color: NSColor = state == .ok ? .systemGreen : state == .warn ? .systemOrange : .controlAccentColor
+        let color: NSColor = state == .ok ? WandColors.okText : state == .warn ? WandColors.warnText : WandColors.accentText
         text.append(NSAttributedString(string: "  · " + statusText, attributes: [
             .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: color,
         ]))
@@ -337,7 +370,7 @@ final class OnboardingRowView: NSView {
         case .deviceFound, .waitingForDevice: return tr("onboarding.step.device")
         case .keyReceived, .pressAnyKey, .keysPending: return tr("onboarding.step.keys")
         case .touchReceived, .swipePrompt, .touchPending: return tr("onboarding.step.touch")
-        case .battery: return tr("onboarding.step.battery")
+        case .battery, .batteryPending: return tr("onboarding.step.battery")
         }
     }
 
@@ -348,10 +381,10 @@ final class OnboardingRowView: NSView {
         case .tapWaitingForAccessibility: return tr("onboarding.value.tapWaitingAX")
         case .deviceFound(let model):
             return [model.shortName, model.modelNumber].compactMap { $0 }.joined(separator: " · ")
-        case .waitingForDevice: return tr("onboarding.value.waitingForDevice")
+        case .waitingForDevice: return tr("onboarding.step.waitingDevice")
         case .keyReceived(let key): return String(format: tr("onboarding.value.keyReceived"), tr("button.\(key)"))
         case .pressAnyKey: return tr("onboarding.value.pressAnyKey")
-        case .keysPending, .touchPending: return tr("onboarding.value.afterConnect")
+        case .keysPending, .touchPending, .batteryPending: return tr("onboarding.step.afterConnect")
         case .touchReceived: return tr("onboarding.value.touchReceived")
         case .swipePrompt: return tr("onboarding.touchPrompt")
         case .battery(let battery):
@@ -415,7 +448,7 @@ final class StepDotView: NSView {
 final class GroupBoxView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let box = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12, yRadius: 12)
-        NSColor.controlBackgroundColor.setFill()
+        WandColors.cardBackground.setFill()
         box.fill()
         NSColor.separatorColor.setStroke()
         box.lineWidth = 1

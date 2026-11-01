@@ -102,7 +102,7 @@ final class OnboardingChecklistTests: XCTestCase {
         XCTAssertEqual(c.inputMonitoring.state, .ok)
         XCTAssertEqual(c.remote.state, .ok)
         XCTAssertEqual(c.remote.status, .ready)
-        XCTAssertNil(c.remote.button)
+        XCTAssertEqual(c.remote.button, .pairingGuide, "shown in every state (O5)")
         XCTAssertEqual(c.footer, .allDone)
         XCTAssertEqual(c.remote.steps.last?.1, .battery(.unavailable))
         XCTAssertEqual(c.remote.steps.last?.0, .todo)
@@ -135,10 +135,13 @@ final class OnboardingChecklistTests: XCTestCase {
         var progress = OnboardingRemoteProgress()
         var c = OnboardingChecklist(status: status(), tapAttempts: 0, remote: progress)
         XCTAssertEqual(c.remote.steps.map(\.0), [.wait, .todo, .todo, .todo])
+        XCTAssertEqual(c.remote.steps.last?.1, .batteryPending, "battery is checked after connecting (O3)")
+        XCTAssertEqual(c.remote.status, .waitingForRemote, "O10")
         XCTAssertEqual(c.remote.button, .pairingGuide)
 
         progress.model = .a2854
         c = OnboardingChecklist(status: status(), tapAttempts: 0, remote: progress)
+        XCTAssertEqual(c.remote.status, .checking)
         XCTAssertEqual(c.remote.steps.map(\.1), [.deviceFound(.a2854), .pressAnyKey, .swipePrompt, .battery(.unavailable)])
         XCTAssertEqual(c.remote.steps.map(\.0), [.ok, .wait, .wait, .todo])
 
@@ -225,5 +228,36 @@ final class ShortcutLearnFieldTests: XCTestCase {
         field.flagsChanged(keyCode: ShortcutKeyCode.command, modifiers: .command)
         field.flagsChanged(keyCode: ShortcutKeyCode.option, modifiers: .option)   // ⌘ gone from the flags
         XCTAssertEqual(field.heldKeys, [ShortcutKeyCode.option])
+    }
+}
+
+final class OnboardingFooterTests: XCTestCase {
+    func testWelcomeModeGatesGetStartedOnRequiredItems() {
+        XCTAssertEqual(OnboardingFooterButtons(mode: .welcome, footer: .requiredMissing),
+                       OnboardingFooterButtons(showsLater: true, primary: .getStarted, primaryEnabled: false, showsReturnHint: true))
+        XCTAssertEqual(OnboardingFooterButtons(mode: .welcome, footer: .requiredDoneTapPending),
+                       OnboardingFooterButtons(showsLater: true, primary: .getStarted, primaryEnabled: true, showsReturnHint: true))
+        XCTAssertEqual(OnboardingFooterButtons(mode: .welcome, footer: .allDone),
+                       OnboardingFooterButtons(showsLater: false, primary: .getStarted, primaryEnabled: true, showsReturnHint: true))
+    }
+
+    func testSetupModeOnlyHasDone() {
+        for footer in [OnboardingChecklist.Footer.requiredMissing, .requiredDoneTapPending, .allDone] {
+            XCTAssertEqual(OnboardingFooterButtons(mode: .setup, footer: footer),
+                           OnboardingFooterButtons(showsLater: false, primary: .done, primaryEnabled: true, showsReturnHint: false))
+        }
+    }
+}
+
+final class LaunchAtLoginItemTests: XCTestCase {
+    func testDisplayStates() {
+        let on = LaunchAtLoginItem(registration: .enabled, inApplicationsFolder: true)
+        XCTAssertTrue(on.isOn); XCTAssertFalse(on.isEnabled); XCTAssertFalse(on.pendingApproval)
+        let pending = LaunchAtLoginItem(registration: .requiresApproval, inApplicationsFolder: true)
+        XCTAssertTrue(pending.pendingApproval); XCTAssertTrue(pending.isEnabled); XCTAssertFalse(pending.isOn)
+        let outside = LaunchAtLoginItem(registration: .notRegistered, inApplicationsFolder: false)
+        XCTAssertTrue(outside.needsApplicationsFolder); XCTAssertFalse(outside.isEnabled)
+        let old = LaunchAtLoginItem(registration: .unsupported, inApplicationsFolder: true)
+        XCTAssertFalse(old.isOn); XCTAssertFalse(old.isEnabled); XCTAssertFalse(old.needsApplicationsFolder)
     }
 }

@@ -568,7 +568,7 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
         learnFieldView.isHidden = !visible
         helpBelowButton?.isActive = !visible
         helpBelowField?.isActive = visible
-        helpLabel.textColor = phase == .saved ? .systemGreen : .secondaryLabelColor
+        helpLabel.textColor = phase == .saved ? WandColors.okText : .secondaryLabelColor
         switch phase {
         case .hidden:
             return
