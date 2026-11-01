@@ -30,6 +30,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var deviceLifecycle: DeviceLifecycle?
     private var rcdController: DeviceRCDController?
     private var frontmostAppObserver: NSObjectProtocol?
+    private var sleepObserver: NSObjectProtocol?
     private var signalSources: [DispatchSourceSignal] = []
     private var didCleanup = false
 
@@ -113,6 +114,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak pipeline] _ in
             pipeline?.configurationChanged(reason: "frontmost app changed")
+        }
+
+        // FEAT-01 (audit constraint 2): nothing stays held through sleep.
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.releaseAllHolds(reason: "sleep")
         }
 
         let lifecycle = DeviceLifecycle(scheduler: InputMainQueueScheduler(), pipeline: pipeline)
@@ -211,7 +219,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             self?.remoteDetector?.stopDetection()
             return self?.remoteDetector?.startDetection() ?? false
         }
-        monitor.onChange = { [weak appStatus] status in
+        monitor.onChange = { [weak self, weak appStatus] status in
+            // FEAT-01: a permission change may leave a key-up undeliverable later; let go now.
+            self?.releaseAllHolds(reason: "permission change")
             // Revoked while running: menu dot + one notification, no onboarding window.
             PermissionNotifier.notifyRevoked(PermissionPrompt.revoked(from: appStatus?.permission, to: status))
             appStatus?.permissionChanged(status)
@@ -249,13 +259,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private func cleanup() {
         guard !didCleanup else { return }
         didCleanup = true
-        if let observer = frontmostAppObserver {
+        for observer in [frontmostAppObserver, sleepObserver].compactMap({ $0 }) {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
-            frontmostAppObserver = nil
         }
-        // Releases a drag in progress (mouseUp), hands held media keys back to the system and
-        // closes every HID interface, before returning.
+        frontmostAppObserver = nil
+        sleepObserver = nil
+        // Releases a drag in progress (mouseUp) and every held key (FEAT-01), hands held media
+        // keys back to the system and closes every HID interface, before returning.
         deviceLifecycle?.shutdown()
+        actionExecutor?.releaseAllHolds()
         actionExecutor?.drain()   // the drag's mouseUp is queued; post it before quitting
         VolumeRevertGuard.shared.disarm()
         remoteDetector?.stopDetection()
@@ -265,6 +277,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         rcdController?.exit()
     }
     
+    /// FEAT-01: sleep / permission change: end every hold (the pipeline's, then anything the
+    /// executor still holds or repeats).
+    private func releaseAllHolds(reason: String) {
+        guard let pipeline = inputPipeline, pipeline.heldCount > 0 else {
+            actionExecutor?.releaseAllHolds()
+            return
+        }
+        rmDebug("FEAT-01 releasing \(pipeline.heldCount) hold(s): \(reason)")
+        pipeline.releaseAllHolds()
+        actionExecutor?.releaseAllHolds()
+    }
+
     // MARK: - Media Key Handling
 
     /// Media-key type → the remote button name its mapping is stored under. Whether a media key

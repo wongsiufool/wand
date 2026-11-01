@@ -59,6 +59,10 @@ final class InputHarness {
 
     var singles: [String: RemoteAction] = MappingResolver.defaultButtonMappings
     var doubles: [String: RemoteAction] = [:]
+    /// Trigger modes by storage key ("siri", "double:siri").
+    var modes: [String: TriggerMode] = [:]
+    /// Hold output: "begin:siri=rightCmd", "end:unspecified/siri".
+    private(set) var holdLog: [String] = []
 
     /// Actions performed, as "storageKey=action".
     private(set) var performed: [String] = []
@@ -76,14 +80,18 @@ final class InputHarness {
         self.scheduler = scheduler
         pipeline = InputPipeline(configuration: configuration, clock: clock, scheduler: scheduler)
         pipeline.bindingLookup = { [unowned self] button in
-            let single = InputBinding(action: self.singles[button] ?? .none, storageKey: button)
+            let single = InputBinding(action: self.singles[button] ?? .none, storageKey: button,
+                                      mode: self.modes[button] ?? .tap)
             let doubleAction = self.doubles[button] ?? .none
             let double = doubleAction == .none
                 ? nil
-                : InputBinding(action: doubleAction, storageKey: MappingTarget.doubleClick(button).storageKey)
+                : InputBinding(action: doubleAction, storageKey: MappingTarget.doubleClick(button).storageKey,
+                               mode: self.modes[MappingTarget.doubleClick(button).storageKey] ?? .tap)
             return (single, double)
         }
         pipeline.onPerform = { [unowned self] in self.performed.append("\($0.storageKey)=\($0.action.rawValue)") }
+        pipeline.onHoldBegin = { [unowned self] b, _ in self.holdLog.append("begin:\(b.storageKey)=\(b.action.rawValue)") }
+        pipeline.onHoldEnd = { [unowned self] h in self.holdLog.append("end:\(h)") }
         pipeline.onSelectDown = { [unowned self] in self.mouse.append("down") }
         pipeline.onSelectUp = { [unowned self] in self.mouse.append("up") }
         pipeline.onClickActiveChanged = { [unowned self] in self.mouse.append("active=\($0)") }

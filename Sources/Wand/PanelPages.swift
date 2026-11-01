@@ -134,9 +134,23 @@ final class PanelListView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         cell.textField = field
         NSLayoutConstraint.activate([
             field.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
-            field.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -4),
             field.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
         ])
+        // FEAT-01: the purple "Hold" / "Repeat" tag follows the action title.
+        let tag = id == "single" ? label.singleTag : id == "double" ? label.doubleTag : nil
+        if let tag = tag {
+            let tagView = HoldTagView(tag)
+            cell.addSubview(tagView)
+            field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            NSLayoutConstraint.activate([
+                tagView.leadingAnchor.constraint(equalTo: field.trailingAnchor, constant: 6),
+                tagView.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -4),
+                tagView.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            ])
+            cell.setAccessibilityLabel(PanelDiagramView.spoken(text, tag: tag))
+        } else {
+            field.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -4).isActive = true
+        }
         return cell
     }
 
@@ -161,7 +175,10 @@ private final class ListCellView: NSTableCellView {
     var restingColor: NSColor = .labelColor
 
     override var backgroundStyle: NSView.BackgroundStyle {
-        didSet { textField?.textColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : restingColor }
+        didSet {
+            textField?.textColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : restingColor
+            for case let tag as HoldTagView in subviews { tag.isEmphasized = backgroundStyle == .emphasized }
+        }
     }
 }
 
@@ -253,6 +270,9 @@ final class PanelGeneralView: NSView {
         stepControl.spacing = 8
         let reset = NSButton(title: tr("settings.reset.button"), target: self, action: #selector(confirmReset))
         reset.bezelStyle = .rounded
+        // FEAT-01: "Repeat" follows the system key-repeat settings; this only points there.
+        let keyboard = NSButton(title: tr("settings.repeat.button"), target: self, action: #selector(openKeyboardSettings))
+        keyboard.bezelStyle = .rounded
 
         var views: [NSView] = []
         views += settingsSection(tr("settings.section.trackpad"), rows: [
@@ -261,6 +281,7 @@ final class PanelGeneralView: NSView {
         ])
         views += settingsSection(tr("settings.section.dpad"), rows: [
             settingsRow(tr("settings.step"), tr("settings.step.detail"), control: stepControl),
+            settingsRow(tr("settings.repeat"), tr("settings.repeat.detail"), control: keyboard),
         ])
         views += settingsSection(tr("settings.section.profiles"), rows: [
             settingsRow(tr("settings.reset"), tr("settings.reset.detail"), control: reset),
@@ -294,6 +315,10 @@ final class PanelGeneralView: NSView {
         scrollSpeed.selectedSegment = ScrollSpeed.allCases.firstIndex(of: manager.scrollSpeed) ?? 1
         stepSlider.doubleValue = Double(manager.dpadStep)
         stepValue.stringValue = "\(Int(manager.dpadStep)) pt"
+    }
+
+    @objc private func openKeyboardSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.keyboard") { NSWorkspace.shared.open(url) }
     }
 
     @objc private func tapChanged() { manager?.setTapToClickEnabled(tapSwitch.state == .on) }

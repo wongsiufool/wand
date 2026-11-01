@@ -383,3 +383,23 @@
 "remote.gen.a2540" = "第二代";
 "remote.gen.a2854" = "第三代";
 "remote.gen.unknown" = "未知型号";
+
+/* FEAT-01 按住语义 */
+"mode.tap" = "点按";
+"mode.hold" = "按住";
+"mode.repeat" = "连发";
+"inspector.mode.a11y" = "触发方式";
+"inspector.mode.unavailable" = "文本和打开应用只能点按。";
+"inspector.help.hold" = "按住遥控器键期间保持按下 %@，松开即释放。适合按住说话的语音输入。";
+"inspector.help.repeat" = "按住遥控器键期间连续执行 %@；重复前延迟与速率跟随系统键盘设置。";
+"inspector.double.blocked" = "单击为「按住」时不能设置双击";
+"inspector.double.blocked.detail" = "按住需要按下即生效，不能等待第二次按下。";
+"inspector.double.blocked.action" = "改为点按并启用双击";
+"learn.suggestHold" = "按住说话建议用「按住」";
+"learn.suggestHold.action" = "改为按住";
+"panel.legend.hold" = "按下期间保持";
+"panel.legend.repeat" = "长按重复";
+"panel.a11y.tagged" = "%1$@（%2$@）";
+"settings.repeat" = "按住连发";
+"settings.repeat.detail" = "「连发」的重复前延迟与速率跟随系统键盘设置。";
+"settings.repeat.button" = "键盘设置…";
