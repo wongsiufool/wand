@@ -102,7 +102,9 @@ trap cleanup EXIT
 
 # 1. Compile from scratch into the work directory.
 echo "Building ${APP_NAME} ${VERSION} (build ${BUILD_NUMBER}) in $WORK..."
-WAND_SCRATCH_PATH="$WORK/spm" WAND_OUTPUT="$WORK/$APP_NAME" ./build.sh
+# SwiftPM leaves per-scratch-path lock files in TMPDIR; keep them inside the work directory.
+mkdir -p "$WORK/tmp"
+TMPDIR="$WORK/tmp" WAND_SCRATCH_PATH="$WORK/spm" WAND_OUTPUT="$WORK/$APP_NAME" ./build.sh
 
 # 2. Assemble + sign the app in a fresh directory.
 BINARY="$WORK/$APP_NAME" OUTPUT_DIR="$WORK/app" SIGN_IDENTITY="$SIGN_IDENTITY" ./create_app_bundle.sh
