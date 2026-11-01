@@ -36,6 +36,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         print("🚀 Wand starting...")
 
+        // FEAT-03: never two instances (a login item racing a manual start). Before anything
+        // touches rcd, HID or the event tap.
+        if LaunchAtLoginController.handOverToRunningInstance() {
+            didCleanup = true
+            NSApp.terminate(nil)
+            return
+        }
+        // A macOS 12 → 13 upgrade moves the login item from the helper to SMAppService.
+        LaunchAtLoginController().migrateIfNeeded()
+
         // Bluetooth AVRCP play/pause signals bypass cghidEventTap and reach com.apple.rcd
         // directly, which launches Music.app. Suspend rcd for this session; restored on exit —
         // and, since the suspension is persisted (SEC-03), on the next launch after a crash.

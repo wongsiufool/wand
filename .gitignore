@@ -41,3 +41,4 @@ Thumbs.db
 
 # Release output (create_dmg.sh)
 /dist/
+/WandLoginHelper

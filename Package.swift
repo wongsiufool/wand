@@ -9,7 +9,8 @@ let package = Package(
     name: "Wand",
     platforms: [.macOS(.v11)],
     products: [
-        .executable(name: "Wand", targets: ["Wand"])
+        .executable(name: "Wand", targets: ["Wand"]),
+        .executable(name: "WandLoginHelper", targets: ["WandLoginHelper"]),
     ],
     targets: [
         // App sources live in Sources/Wand (not the repo root): a root-path target would make
@@ -27,6 +28,13 @@ let package = Package(
                 // MultitouchSupport is private; its module map links it, this finds it.
                 .unsafeFlags(["-F/System/Library/PrivateFrameworks"]),
             ]
+        ),
+        // FEAT-03: the macOS 11–12 login item. Bundled at Wand.app/Contents/Library/LoginItems,
+        // signed on its own; it only launches Wand.
+        .executableTarget(
+            name: "WandLoginHelper",
+            path: "Sources/WandLoginHelper",
+            linkerSettings: [.linkedFramework("AppKit")]
         ),
         // Private framework header exposed as a Clang module (replaces the bridging header).
         .systemLibrary(

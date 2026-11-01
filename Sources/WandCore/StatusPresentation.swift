@@ -431,24 +431,3 @@ public struct OnboardingFooterButtons: Equatable {
     }
 }
 
-// MARK: - Launch at Login menu item (display only; FEAT-03 is a later batch)
-
-public struct LaunchAtLoginItem: Equatable {
-    /// `SMAppService.mainApp.status`, reduced; `.unsupported` before macOS 13.
-    public enum Registration: Equatable { case enabled, requiresApproval, notRegistered, unsupported }
-
-    public let isOn: Bool
-    public let isEnabled: Bool
-    /// Append "(Pending Approval)"; clicking opens System Settings ▸ Login Items.
-    public let pendingApproval: Bool
-    /// Wand must be in /Applications before it can be registered.
-    public let needsApplicationsFolder: Bool
-
-    public init(registration: Registration, inApplicationsFolder: Bool) {
-        isOn = registration == .enabled
-        pendingApproval = registration == .requiresApproval
-        needsApplicationsFolder = !inApplicationsFolder && registration != .enabled
-        // Only "pending approval" does something today; switching on / off is FEAT-03.
-        isEnabled = pendingApproval
-    }
-}
