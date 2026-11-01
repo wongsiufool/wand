@@ -16,27 +16,6 @@ extension AppleRemoteModel {
     var displayName: String { tr("model.\(rawValue)") }
 }
 
-/// Append diagnostic line to /tmp/wand.log (unified-log redacts NSLog under hardened runtime).
-func rmDebug(_ msg: String) {
-    let line = "\(Date()) \(msg)\n"
-    if let data = line.data(using: .utf8) {
-        let path = "/tmp/wand.log"
-        if let fh = FileHandle(forWritingAtPath: path) {
-            fh.seekToEndOfFile()
-            fh.write(data)
-            try? fh.close()
-        } else {
-            try? data.write(to: URL(fileURLWithPath: path))
-        }
-    }
-}
-
-/// Hardware probe line (BUG-02 / NEW-01 / NEW-04 / FEAT-07 investigation). Log-only: nothing
-/// reads these back. Grep the log with: grep '🔬 probe' /tmp/wand.log
-func rmProbe(_ msg: String) {
-    rmDebug("🔬 probe \(msg)")
-}
-
 /// Thin IOHIDManager adapter: matches Siri Remote HID interfaces and feeds their arrival /
 /// removal to `DeviceLifecycle` (WandCore), which groups them into physical devices (NEW-01),
 /// drops deliveries from a stopped session (NEW-02) and drives the staggered seize (NEW-03).

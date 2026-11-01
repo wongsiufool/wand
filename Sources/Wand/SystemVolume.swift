@@ -184,13 +184,13 @@ final class VolumeRevertGuard {
         }
         let muted = SystemVolume.isMuted(device)
         let command = machine.volumeChanged(device: device, volume: current, muted: muted)
-        rmDebug("🔊 listener: device=\(device) current=\(format(current)) muted=\(muted) baseline=\(format(machine.baseline)) → \(command.map { "revert \(format($0.volume))" } ?? "noop")")
+        rmTrace("🔊 listener: device=\(device) current=\(format(current)) muted=\(muted) baseline=\(format(machine.baseline)) → \(command.map { "revert \(format($0.volume))" } ?? "noop")")
         apply(command)
     }
 
     private func apply(_ command: VolumeCommand?) {
         guard let command = command else { return }
-        rmDebug("🔊 revert device=\(command.device) → \(format(command.volume))")
+        rmTrace("🔊 revert device=\(command.device) → \(format(command.volume))")
         SystemVolume.setVolume(command.volume, of: AudioObjectID(command.device))
     }
 

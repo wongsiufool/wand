@@ -44,19 +44,19 @@ Wand is a macOS menu bar app that pairs with the Siri Remote you already own and
 4. Pair the Siri Remote with your Mac over Bluetooth
 5. Open **Menu bar icon → Open Remote Panel…** to configure mappings
 
-A diagnostic log is written to `/tmp/wand.log`.
+A diagnostic log is written to `~/Library/Logs/Wand/wand.log` (private to your user, capped at 5 MB plus one rotated file). Per-event lines are off by default; turn them on with `defaults write com.wand.app debugLogging -bool true`.
 
 ## Building
 
 ```bash
 ./build.sh                # release build via SwiftPM: universal arm64 + x86_64 binary at ./Wand
 ./create_app_bundle.sh    # package + ad-hoc sign Wand.app
-./create_dmg.sh           # full distributable: Developer ID sign + DMG
-NOTARY_PROFILE=<profile> ./create_dmg.sh   # + notarize & staple (release build)
+ALLOW_ADHOC=1 ./create_dmg.sh              # local development DMG: dist/Wand-<version>-adhoc.dmg
+NOTARY_PROFILE=<profile> ./create_dmg.sh   # release: Developer ID sign + notarize + staple
 swift test                # unit tests (pure logic in Sources/WandCore)
 ```
 
-`create_dmg.sh` auto-detects a Developer ID certificate in your keychain and falls back to ad-hoc signing with a warning. See the script header for notarization credential setup.
+The version is defined only in the `VERSION` file; `CFBundleVersion` is the commit count. `create_dmg.sh` always compiles from scratch in a temporary directory and checks the app inside the finished DMG (universal binary, hardened runtime, entitlements, version). A release requires a clean working tree, a Developer ID Application certificate and `NOTARY_PROFILE`, and fails instead of falling back to ad-hoc signing. Output goes to `dist/` together with a `.sha256` file and a build record (source commit, checksums). See the script header for notarization credential setup.
 
 ## Origins
 

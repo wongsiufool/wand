@@ -76,12 +76,12 @@ class RemoteInputHandler {
         }
         pipeline.onSelectDown = {
             cursor.isDragging = true
-            rmDebug("🖱 Select pressed → mouseDown")
+            rmTrace("🖱 Select pressed → mouseDown")
             cursor.mouseDown()
         }
         pipeline.onSelectUp = {
             cursor.isDragging = false
-            rmDebug("🖱 Select released → mouseUp")
+            rmTrace("🖱 Select released → mouseUp")
             cursor.mouseUp()
         }
         pipeline.onClickActiveChanged = { active in
@@ -147,7 +147,7 @@ class RemoteInputHandler {
         let intValue = IOHIDValueGetIntegerValue(value)
 
         let identified = HIDButtonMap.buttonName(page: usagePage, usage: usage)
-        rmDebug(String(format: "🎮 HID event: page=0x%X usage=0x%X value=%d → %@",
+        rmTrace(String(format: "🎮 HID event: page=0x%X usage=0x%X value=%d → %@",
                        usagePage, usage, intValue, identified ?? "<unmapped>"))
         guard let buttonName = identified else { return }
         // Reports of an interface that is no longer attached (closed after its remote left)

@@ -1,48 +1,67 @@
 #!/bin/bash
 
-# Creates a proper macOS app bundle structure
+# Assembles Wand.app from scratch and signs it with hardened runtime + Wand.entitlements.
+# The bundle is always built in a fresh directory and then moved into place, so nothing
+# from an earlier Wand.app (deleted resources, old binary) can leak into it (NEW-18).
+#
+# Standalone: ./create_app_bundle.sh  → ./Wand.app from ./Wand, ad-hoc signed.
+# create_dmg.sh drives it through the environment:
+#   BINARY=<file>          universal binary to bundle (default ./Wand)
+#   OUTPUT_DIR=<dir>       where Wand.app is created (default .)
+#   SIGN_IDENTITY=<id>     codesign identity (default "-", ad-hoc)
+# Version comes from the VERSION file only (REL-02); CFBundleVersion is the commit count.
 
-set -e
+set -euo pipefail
 
 APP_NAME="Wand"
-APP_BUNDLE="${APP_NAME}.app"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+source scripts/version.sh
 
-if [ ! -f "$APP_NAME" ]; then
-    echo "Error: $APP_NAME executable not found."
+BINARY="${BINARY:-$APP_NAME}"
+OUTPUT_DIR="${OUTPUT_DIR:-.}"
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+APP_BUNDLE="${OUTPUT_DIR}/${APP_NAME}.app"
+
+if [ ! -f "$BINARY" ]; then
+    echo "Error: $BINARY executable not found."
     echo "Please build first with: ./build.sh"
     exit 1
 fi
-
-BINARY_NAME="$APP_NAME"
-
-echo "Creating app bundle: $APP_BUNDLE"
-
-# Create bundle structure
-mkdir -p "${APP_BUNDLE}/Contents/MacOS"
-mkdir -p "${APP_BUNDLE}/Contents/Resources"
-
-# Copy executable
-cp "$BINARY_NAME" "${APP_BUNDLE}/Contents/MacOS/$APP_NAME"
-
-# Copy icon if it exists
-if [ -f "Wand.icns" ]; then
-    cp "Wand.icns" "${APP_BUNDLE}/Contents/Resources/Wand.icns"
-    echo "Icon added to app bundle"
-elif [ -f "SiriRemote.icns" ]; then
-    cp "SiriRemote.icns" "${APP_BUNDLE}/Contents/Resources/Wand.icns"
-    echo "Icon added to app bundle"
+if [ ! -f "${APP_NAME}.entitlements" ]; then
+    # Signing is not optional — without the bluetooth entitlement, IOHIDManager won't
+    # deliver the Siri Remote on macOS 14+. Fail loudly instead of shipping a broken app.
+    echo "ERROR: ${APP_NAME}.entitlements not found — cannot sign. Aborting." >&2
+    exit 1
 fi
+if [ ! -d "${APP_NAME}.iconset" ]; then
+    echo "ERROR: ${APP_NAME}.iconset not found. Aborting." >&2
+    exit 1
+fi
+
+VERSION="$(wand_read_version "$SCRIPT_DIR")"
+BUILD_NUMBER="$(wand_build_number "$SCRIPT_DIR")"
+SOURCE_COMMIT="$(wand_source_commit "$SCRIPT_DIR")"
+
+echo "Creating app bundle: $APP_BUNDLE ($VERSION build $BUILD_NUMBER, $SOURCE_COMMIT)"
+
+STAGE="$(mktemp -d "${TMPDIR:-/tmp}/wand-bundle.XXXXXX")"
+trap 'rm -rf "$STAGE"' EXIT
+STAGED_APP="$STAGE/${APP_NAME}.app"
+
+mkdir -p "$STAGED_APP/Contents/MacOS" "$STAGED_APP/Contents/Resources"
+cp "$BINARY" "$STAGED_APP/Contents/MacOS/$APP_NAME"
+chmod +x "$STAGED_APP/Contents/MacOS/$APP_NAME"
+
+# Icon is generated straight into the bundle, never copied from a leftover .icns.
+iconutil -c icns "${APP_NAME}.iconset" -o "$STAGED_APP/Contents/Resources/${APP_NAME}.icns"
 
 # Copy localized strings into the app bundle.
 for LPROJ in en.lproj zh-Hans.lproj; do
-    if [ -d "$LPROJ" ]; then
-        cp -R "$LPROJ" "${APP_BUNDLE}/Contents/Resources/"
-    fi
+    cp -R "$LPROJ" "$STAGED_APP/Contents/Resources/"
 done
 
-# Create proper Info.plist with all required keys
-echo "Creating Info.plist..."
-cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
+cat > "$STAGED_APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -60,9 +79,11 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleVersion</key>
-	<string>0.2.0</string>
+	<string>$BUILD_NUMBER</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.2.0</string>
+	<string>$VERSION</string>
+	<key>WandSourceCommit</key>
+	<string>$SOURCE_COMMIT</string>
 	<key>CFBundleIconFile</key>
 	<string>Wand</string>
 	<key>NSHumanReadableCopyright</key>
@@ -80,29 +101,29 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
 </dict>
 </plist>
 EOF
-
-# Make executable
-chmod +x "${APP_BUNDLE}/Contents/MacOS/$APP_NAME"
+plutil -lint "$STAGED_APP/Contents/Info.plist" >/dev/null
 
 # Sign with hardened runtime + entitlements. Required on modern macOS (14+) for
 # IOHIDManager to deliver Bluetooth HID devices like the Siri Remote to the app.
-# Ad-hoc (`--sign -`) is used; for distribution, swap in a Developer ID identity.
-if [ -f "Wand.entitlements" ]; then
-    echo "Signing with hardened runtime + entitlements..."
-    codesign --force --options=runtime \
-        --entitlements "Wand.entitlements" \
-        --sign - \
-        "${APP_BUNDLE}"
-    codesign -dvv "${APP_BUNDLE}" 2>&1 | grep -E "(flags|Identifier)" || true
+# A real identity also gets a secure timestamp (required for notarization).
+echo "Signing with hardened runtime + entitlements (identity: $SIGN_IDENTITY)..."
+if [ "$SIGN_IDENTITY" = "-" ]; then
+    codesign --force --options=runtime --entitlements "${APP_NAME}.entitlements" \
+        --sign - "$STAGED_APP"
 else
-    # Signing is not optional — without the bluetooth entitlement, IOHIDManager won't
-    # deliver the Siri Remote on macOS 14+. Fail loudly instead of shipping a broken app.
-    echo "ERROR: Wand.entitlements not found — cannot sign. Aborting." >&2
-    exit 1
+    codesign --force --options=runtime --entitlements "${APP_NAME}.entitlements" \
+        --timestamp --sign "$SIGN_IDENTITY" "$STAGED_APP"
 fi
+codesign --verify --strict --deep "$STAGED_APP"
+
+mkdir -p "$OUTPUT_DIR"
+rm -rf "$APP_BUNDLE"
+mv "$STAGED_APP" "$APP_BUNDLE"
 
 echo ""
 echo "✓ App bundle created: $APP_BUNDLE"
+codesign -dvv "$APP_BUNDLE" 2>&1 | grep -E "(flags|Identifier)" || true
+[ "$OUTPUT_DIR" = "." ] || exit 0
 echo ""
 echo "You can now:"
 echo "  1. Double-click $APP_BUNDLE to run it"

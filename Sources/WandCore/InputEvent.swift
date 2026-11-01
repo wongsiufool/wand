@@ -94,7 +94,7 @@ public struct InputBinding: Equatable {
 }
 
 /// Timing parameters of the input pipeline. Values marked 待真机 are educated guesses that the
-/// `🔬 probe` log lines exist to pin down (grep '🔬 probe' /tmp/wand.log).
+/// `🔬 probe` log lines exist to pin down (grep '🔬 probe' ~/Library/Logs/Wand/wand.log).
 public enum InputTuning {
     /// NEW-06: how long after a press ends a *different* source's down is still taken as a late
     /// mirror of that press (sequential delivery A↓A↑B↓B↑). A source that already reported the
