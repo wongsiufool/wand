@@ -20,6 +20,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var remoteInputHandler: RemoteInputHandler?
     private var mediaKeyInterceptor: MediaKeyInterceptor?
     private var touchHandler: TouchHandler?
+    /// The remote's whole input path (HID + media-key tap), injected into both adapters.
+    private var inputPipeline: InputPipeline?
+    private var frontmostAppObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         print("🚀 Wand starting...")
@@ -51,9 +54,25 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Initialize controllers
         let cursorController = CursorController()
 
+        let pipeline = InputPipeline(clock: SystemClock(), scheduler: InputMainQueueScheduler())
+        pipeline.onProbe = { rmProbe($0) }
+        pipeline.onDebug = { rmDebug($0) }
+        inputPipeline = pipeline
+        // NEW-07: a single click parked for double-click resolution is dropped when the mapping
+        // configuration or the frontmost app changes, never run against the new state.
+        menuBarManager.onConfigurationChanged = { [weak pipeline] reason in
+            pipeline?.configurationChanged(reason: reason)
+        }
+        frontmostAppObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak pipeline] _ in
+            pipeline?.configurationChanged(reason: "frontmost app changed")
+        }
+
         remoteInputHandler = RemoteInputHandler(
             cursorController: cursorController,
-            menuBarManager: menuBarManager
+            menuBarManager: menuBarManager,
+            pipeline: pipeline
         )
         // Cursor-nudge actions (方向环默认) run through the same controller as the trackpad.
         menuBarManager.cursorController = cursorController
@@ -96,12 +115,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
         
         // Start media key interceptor
-        mediaKeyInterceptor = MediaKeyInterceptor()
-        mediaKeyInterceptor?.onMediaKey = { [weak self] keyType in
-            guard let self = self else { return false }
-            return self.handleInterceptedMediaKey(keyType)
+        let interceptor = MediaKeyInterceptor()
+        interceptor.onMediaKey = { [weak pipeline] keyType, isDown, isRepeat in
+            guard let pipeline = pipeline else { return .pass }
+            return pipeline.handleMediaKey(button: Self.buttonName(for: keyType),
+                                           phase: isDown ? .down : .up, isRepeat: isRepeat)
         }
-        mediaKeyInterceptor?.start()
+        pipeline.onMediaResolved = { [weak interceptor] ticket, resolution in
+            interceptor?.resolveHeld(ticket: ticket, reinject: resolution == .reinject)
+        }
+        interceptor.start()
+        mediaKeyInterceptor = interceptor
 
         // Install the CoreAudio volume listener + baseline now, so the first remote volume
         // press already has something to revert AVRCP's system-volume change to.
@@ -122,6 +146,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
     
     private func cleanup() {
+        if let observer = frontmostAppObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            frontmostAppObserver = nil
+        }
         touchHandler?.stop()
         remoteDetector?.stopDetection()
         mediaKeyInterceptor?.stop()
@@ -130,44 +158,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     
     // MARK: - Media Key Handling
 
-    /// Convert mach_absolute_time() delta to seconds (machine ticks vary; use timebase).
-    private static let machTimebase: (numer: UInt32, denom: UInt32) = {
-        var info = mach_timebase_info_data_t(numer: 0, denom: 0)
-        guard mach_timebase_info(&info) == 0 else { return (1, 1) }
-        return (info.numer, info.denom)
-    }()
-
-    private static func machDeltaToSeconds(from start: UInt64) -> Double {
-        guard start > 0 else { return .infinity }
-        let now = mach_absolute_time()
-        let delta = now >= start ? (now - start) : 0
-        let nanos = delta * UInt64(Self.machTimebase.numer) / UInt64(Self.machTimebase.denom)
-        return Double(nanos) / 1_000_000_000.0
-    }
-    
-    private func handleInterceptedMediaKey(_ keyType: MediaKeyInterceptor.MediaKeyType) -> Bool {
-        let buttonName: String
+    /// Media-key type → the remote button name its mapping is stored under. Whether a media key
+    /// is the remote's (consume) or a keyboard's (pass / re-inject) is InputMediaKeyArbiter's
+    /// call (BUG-01); mappings themselves only ever run from the HID path (NEW-05).
+    private static func buttonName(for keyType: MediaKeyInterceptor.MediaKeyType) -> String {
         switch keyType {
-        case .playPause:  buttonName = "playPause"
-        case .next:       buttonName = "nextTrack"
-        case .previous:   buttonName = "prevTrack"
-        case .volumeUp:   buttonName = "volumeUp"
-        case .volumeDown: buttonName = "volumeDown"
-        case .mute:       buttonName = "mute"
+        case .playPause:  return "playPause"
+        case .next:       return "nextTrack"
+        case .previous:   return "prevTrack"
+        case .volumeUp:   return "volumeUp"
+        case .volumeDown: return "volumeDown"
+        case .mute:       return "mute"
         }
-
-        // Debounce: if the HID path just handled this button, don't double-fire.
-        if RemoteInputHandler.lastProcessedButton == buttonName {
-            let timeSinceLastProcess = Self.machDeltaToSeconds(from: RemoteInputHandler.lastProcessedTime)
-            if timeSinceLastProcess < 0.2 {
-                return true
-            }
-        }
-
-        menuBarManager.execute(menuBarManager.getMapping(for: buttonName), storageKey: buttonName)
-        // Always consume — no action in this app corresponds to a system media key anymore,
-        // so we never want macOS's default media handler to fire.
-        return true
     }
     
     // MARK: - Permissions

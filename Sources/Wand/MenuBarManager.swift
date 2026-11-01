@@ -192,12 +192,18 @@ class MenuBarManager {
     /// with the trackpad path — same clamping, same multi-display handling.
     weak var cursorController: CursorController?
 
+    /// Called (with a reason, for the log) after anything an action reads at execute time
+    /// changes: mappings, their side-table data, reset, the dpad step. The input pipeline drops
+    /// parked double-click singles on it so they never mix old and new configuration (NEW-07).
+    var onConfigurationChanged: ((String) -> Void)?
+
     /// How far each trackpad direction click nudges the cursor. User-tunable via the panel slider.
     private(set) var dpadStep: CGFloat = 20
 
     func setDpadStep(_ value: CGFloat) {
         dpadStep = max(5, min(80, value))
         UserDefaults.standard.set(Double(dpadStep), forKey: "dpadStep")
+        onConfigurationChanged?("dpad step changed")
     }
 
     /// Whether a light tap (no physical press) on the trackpad triggers a click. User-tunable.
@@ -438,6 +444,8 @@ class MenuBarManager {
         case .button(let key):      buttonMappings[key] = action;      saveMappings()
         case .doubleClick(let key): doubleClickMappings[key] = action; saveDoubleClickMappings()
         }
+        // Side-table setters (shortcut / text / app) store their data first and then land here.
+        onConfigurationChanged?("mapping changed: \(target.storageKey)")
         rebuildMenu()
     }
 
@@ -515,6 +523,7 @@ class MenuBarManager {
         saveLearnedShortcuts()
         saveTextActions()
         saveAppActions()
+        onConfigurationChanged?("mappings reset to defaults")
         rebuildMenu()
     }
 

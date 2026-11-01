@@ -4,18 +4,29 @@
 //
 //  Intercepts system media key events at HID level to reliably prevent default handling.
 //  Re-enables tap when disabled by timeout/sleep and on wake.
+//  Which events are the remote's is decided in WandCore (InputMediaKeyArbiter, BUG-01): this
+//  file only parses events, holds the ones it is told to hold, and re-injects them on request.
 //
 
 import Cocoa
 import CoreGraphics
+import WandCore
 
 class MediaKeyInterceptor {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var wakeObserver: NSObjectProtocol?
     
-    var onMediaKey: ((MediaKeyType) -> Bool)?
-    
+    /// Decide what to do with one media-key edge (key, isDown, isRepeat). `.hold` keeps a copy
+    /// of the event until `resolveHeld(ticket:reinject:)` is called.
+    var onMediaKey: ((MediaKeyType, Bool, Bool) -> InputMediaKeyArbiter.Verdict)?
+
+    /// Copies of events withheld from the system while their source is undecided, by ticket.
+    private var heldEvents: [Int: CGEvent] = [:]
+
+    /// Marks events Wand re-injects (in eventSourceUserData) so this tap lets them through.
+    static let reinjectedEventTag: Int64 = 0x57414E44   // "WAND"
+
     enum MediaKeyType {
         case playPause, next, previous, volumeUp, volumeDown, mute
     }
@@ -30,7 +41,8 @@ class MediaKeyInterceptor {
             options: .defaultTap,
             eventsOfInterest: eventMask,
             callback: { (proxy, type, event, refcon) -> Unmanaged<CGEvent>? in
-                guard let refcon = refcon else { return Unmanaged.passRetained(event) }
+                // Pass-through returns the caller's event without an extra retain (NEW-16).
+                guard let refcon = refcon else { return Unmanaged.passUnretained(event) }
                 let interceptor = Unmanaged<MediaKeyInterceptor>.fromOpaque(refcon).takeUnretainedValue()
                 return interceptor.handleEvent(proxy: proxy, type: type, event: event)
             },
@@ -70,6 +82,18 @@ class MediaKeyInterceptor {
         }
         eventTap = nil
         runLoopSource = nil
+        // Nothing may stay withheld once the tap is gone (quit path): hand everything back.
+        let tickets = heldEvents.keys.sorted()
+        tickets.forEach { resolveHeld(ticket: $0, reinject: true) }
+    }
+
+    /// Settle a held event: drop it (it was the remote's) or post it back to the system,
+    /// tagged so this tap does not intercept it a second time.
+    func resolveHeld(ticket: Int, reinject: Bool) {
+        guard let event = heldEvents.removeValue(forKey: ticket) else { return }
+        guard reinject else { return }
+        event.setIntegerValueField(.eventSourceUserData, value: Self.reinjectedEventTag)
+        event.post(tap: .cghidEventTap)
     }
     
     /// Re-enable the event tap after it was disabled by timeout or sleep.
@@ -87,30 +111,35 @@ class MediaKeyInterceptor {
         
         // NX_SYSDEFINED = 14
         guard type.rawValue == 14 else {
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
         }
-        
+
+        // Our own re-injected events: already decided, let them through.
+        if event.getIntegerValueField(.eventSourceUserData) == Self.reinjectedEventTag {
+            return Unmanaged.passUnretained(event)
+        }
+
         // Get NSEvent to parse the media key
         guard let nsEvent = NSEvent(cgEvent: event) else {
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
         }
-        
+
         // Check subtype 8 = media key event
         guard nsEvent.subtype.rawValue == 8 else {
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
         }
-        
+
         // Parse the key code from data1
         let keyCode = Int32((nsEvent.data1 & 0xFFFF0000) >> 16)
         let keyFlags = nsEvent.data1 & 0x0000FFFF
         let keyState = (keyFlags & 0xFF00) >> 8
-        let isKeyDown = keyState == 0x0A
-        
-        // Only handle key down events
-        guard isKeyDown else {
-            return Unmanaged.passRetained(event)
+        let isRepeat = (keyFlags & 0x1) != 0
+        // 0x0A = key down (also carried by auto-repeats), 0x0B = key up.
+        guard keyState == 0x0A || keyState == 0x0B else {
+            return Unmanaged.passUnretained(event)
         }
-        
+        let isKeyDown = keyState == 0x0A
+
         // Identify the media key
         var mediaKey: MediaKeyType?
         switch keyCode {
@@ -129,14 +158,34 @@ class MediaKeyInterceptor {
         default:
             break
         }
-        
-        if let key = mediaKey, let handler = onMediaKey, handler(key) {
-            return nil // Consume event
+        guard let key = mediaKey, let handler = onMediaKey else {
+            return Unmanaged.passUnretained(event)
         }
-        
-        return Unmanaged.passRetained(event)
+
+        // Copy first: once we return nil the original belongs to the system again.
+        let copy = event.copy()
+        let verdict = handler(key, isKeyDown, isRepeat)
+        // BUG-01 probe: event-source fields of keyboard vs remote media keys, in case one of them
+        // identifies the device better than timing does.
+        rmProbe(String(format: "BUG-01 tap %@ %@%@ stateID=%lld pid=%lld flags=0x%llX → %@",
+                       "\(key)", isKeyDown ? "down" : "up", isRepeat ? " repeat" : "",
+                       event.getIntegerValueField(.eventSourceStateID),
+                       event.getIntegerValueField(.eventSourceUnixProcessID),
+                       event.flags.rawValue, "\(verdict)"))
+        switch verdict {
+        case .pass:
+            return Unmanaged.passUnretained(event)
+        case .consume:
+            return nil
+        case .hold(let ticket):
+            // Without a copy there is nothing to re-inject later: let the original through now
+            // (the later resolution finds no ticket and does nothing).
+            guard let copy = copy else { return Unmanaged.passUnretained(event) }
+            heldEvents[ticket] = copy
+            return nil
+        }
     }
-    
+
     deinit {
         stop()
     }

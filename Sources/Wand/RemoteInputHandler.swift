@@ -2,7 +2,8 @@
 //  RemoteInputHandler.swift
 //  Wand
 //
-//  Processes HID input events from Siri Remote
+//  Processes HID input events from Siri Remote. Thin adapter: IOHIDValue → InputPipeline
+//  (WandCore), pipeline outputs → cursor / mapped actions.
 //
 
 import IOKit
@@ -29,31 +30,58 @@ class RemoteInputHandler {
 
     /// Called on any button activity; use to trigger trackpad re-scan after remote wake.
     var onButtonActivity: (() -> Void)?
-    
-    // First press after connection: do not perform action (sound already played at connect).
-    private var isFirstPressAfterConnection = false
-    
-    // Click/drag state
-    private var isSelectPressed = false
-    
-    // Prevent double-processing with MediaKeyInterceptor
-    static var lastProcessedButton: String?
-    static var lastProcessedTime: UInt64 = 0
 
-    /// Last observed pressed/released state per button. The Siri Remote mirrors each logical
-    /// button across multiple HID interfaces (6 seized here), so every physical press/release
-    /// fires the callback N times. This collapses dup events to a single state transition.
-    private var buttonState: [String: Bool] = [:]
-    private var pendingSingleClicks: [String: DispatchWorkItem] = [:]
-    private let doubleClickInterval: TimeInterval = 0.32
-    
-    init(cursorController: CursorController, menuBarManager: MenuBarManager) {
+    /// Dedup (mirrored interfaces + media-key path), NEW-04 connect filter, double-click and
+    /// select click/drag — shared with the media-key tap, owned by the app delegate.
+    private let pipeline: InputPipeline
+
+    init(cursorController: CursorController, menuBarManager: MenuBarManager, pipeline: InputPipeline) {
         self.cursorController = cursorController
         self.menuBarManager = menuBarManager
+        self.pipeline = pipeline
+        wirePipelineOutputs()
     }
 
     deinit {
-        releaseSelectIfNeeded(reason: "handler deinit")
+        // Releases a drag in progress (mouseUp). The outputs capture the cursor controller, not
+        // self, so they still work while self is being torn down.
+        pipeline.remoteDisconnected()
+    }
+
+    private func wirePipelineOutputs() {
+        let cursor = cursorController
+        pipeline.bindingLookup = { [weak manager = menuBarManager] button in
+            let single = InputBinding(action: manager?.getMapping(for: button) ?? .none, storageKey: button)
+            let doubleAction = manager?.getDoubleClickMapping(for: button) ?? .none
+            let double = doubleAction == .none
+                ? nil
+                : InputBinding(action: doubleAction, storageKey: MappingTarget.doubleClick(button).storageKey)
+            return (single, double)
+        }
+        pipeline.onPerform = { [weak manager = menuBarManager] binding in
+            print("🔘 Button pressed: \(binding.storageKey) → \(binding.action.rawValue)")
+            // Click goes through the shared cursor state so it stays consistent with the trackpad path.
+            if binding.action == .leftClick {
+                cursor.performClick()
+                return
+            }
+            // storageKey is the MappingTarget.storageKey ("siri", "double:siri"), which is what
+            // execute needs to resolve the data-backed actions.
+            manager?.execute(binding.action, storageKey: binding.storageKey)
+        }
+        pipeline.onSelectDown = {
+            cursor.isDragging = true
+            rmDebug("🖱 Select pressed → mouseDown")
+            cursor.mouseDown()
+        }
+        pipeline.onSelectUp = {
+            cursor.isDragging = false
+            rmDebug("🖱 Select released → mouseUp")
+            cursor.mouseUp()
+        }
+        pipeline.onClickActiveChanged = { active in
+            cursor.isClickActive = active
+        }
     }
     
     func setRemoteDevice(_ device: IOHIDDevice?) {
@@ -66,19 +94,15 @@ class RemoteInputHandler {
                 self.pendingDevices.removeAll()
                 self.seizeTimerActive = false
             }
-            releaseSelectIfNeeded(reason: "device removed")
-            buttonState.removeAll()
-            // A single click parked awaiting double-click resolution must not fire after
-            // the remote is gone.
-            for (_, work) in pendingSingleClicks { work.cancel() }
-            pendingSingleClicks.removeAll()
+            // Held buttons get a synthesized up (a drag is released), parked double-click singles
+            // are dropped, held media-key events are handed back to the system.
+            pipeline.remoteDisconnected()
             for d in devices {
                 IOHIDDeviceRegisterInputValueCallback(d, nil, nil)
                 IOHIDDeviceUnscheduleFromRunLoop(d, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
                 IOHIDDeviceClose(d, IOOptionBits(kIOHIDOptionsTypeNone))
             }
             devices.removeAll()
-            isFirstPressAfterConnection = false
             return
         }
 
@@ -141,139 +165,53 @@ class RemoteInputHandler {
         }
     }
 
-    /// Register callbacks for an opened interface (main thread). The first-press guard is armed
-    /// only for the FIRST interface of a connection — the remote mirrors buttons across ~6
-    /// interfaces seized 150ms apart, and re-arming on each one would swallow a real keypress
-    /// made up to ~1s after connect.
+    /// Register callbacks for an opened interface (main thread). The connection (and with it the
+    /// NEW-04 first-press filter) starts only at the FIRST interface — the remote mirrors buttons
+    /// across ~6 interfaces seized 150ms apart, and re-arming on each one would swallow a real
+    /// keypress made up to ~1s after connect.
     private func attachSeizedDevice(_ device: IOHIDDevice) {
         IOHIDDeviceRegisterInputValueCallback(device, inputValueCallback, Unmanaged.passUnretained(self).toOpaque())
         IOHIDDeviceScheduleWithRunLoop(device, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
         let isFirstInterface = devices.isEmpty
         devices.append(device)
-        if isFirstInterface { isFirstPressAfterConnection = true }
+        if isFirstInterface { pipeline.connectionStarted() }
     }
 
-    private func releaseSelectIfNeeded(reason: String) {
-        guard isSelectPressed else { return }
-        rmDebug("🖱 Select release fallback (\(reason))")
-        isSelectPressed = false
-        cursorController.isDragging = false
-        cursorController.isClickActive = false
-        cursorController.mouseUp()
-    }
-    
     func handleInputValue(_ value: IOHIDValue) {
         let element = IOHIDValueGetElement(value)
         let usagePage = IOHIDElementGetUsagePage(element)
         let usage = IOHIDElementGetUsage(element)
         let intValue = IOHIDValueGetIntegerValue(value)
 
-        let identified = identifyButton(page: usagePage, usage: usage)
+        let identified = HIDButtonMap.buttonName(page: usagePage, usage: usage)
         rmDebug(String(format: "🎮 HID event: page=0x%X usage=0x%X value=%d → %@",
                        usagePage, usage, intValue, identified ?? "<unmapped>"))
         guard let buttonName = identified else { return }
 
         onButtonActivity?()
 
-        // Collapse mirrored-interface duplicates: only proceed on a real state transition.
-        let isPressed = (intValue == 1)
-        if buttonState[buttonName] == isPressed {
-            return
-        }
-        buttonState[buttonName] = isPressed
+        // Each (interface, element) is its own source: the pipeline collapses the remote's
+        // mirrored reports into one logical press (NEW-06) and acts on it.
+        let source = InputSource.hid(interface: Self.interfaceID(of: element), usagePage: usagePage, usage: usage)
+        let disposition = pipeline.handleHID(source: source, button: buttonName, phase: intValue == 1 ? .down : .up)
 
         // Volume keys on the Siri Remote also travel over BT AVRCP absolute-volume, which
         // coreaudiod honors below cghidEventTap. Arm the revert guard on every press so the
         // CoreAudio listener snaps the level back to the pre-press value.
-        if isPressed && (buttonName == "volumeUp" || buttonName == "volumeDown") {
+        if disposition == .logicalDown && (buttonName == "volumeUp" || buttonName == "volumeDown") {
             VolumeRevertGuard.shared.armFromRemoteButton()
         }
-
-        // First key-down after connection: skip so the connect handshake doesn't fire an action.
-        if intValue == 1 && isFirstPressAfterConnection {
-            isFirstPressAfterConnection = false
-            rmProbe(String(format: "NEW-04 swallowed first press after connect: button=%@ page=0x%X usage=0x%X",
-                           buttonName, usagePage, usage))
-            return
-        }
-
-        // Select is the trackpad click — handled separately for click/drag semantics.
-        if buttonName == "select" {
-            handleSelectButton(pressed: intValue == 1)
-            return
-        }
-
-        let pressed = (intValue == 1)
-
-        // Debounce only on press — actions fire on press, release does nothing.
-        if pressed {
-            RemoteInputHandler.lastProcessedButton = buttonName
-            RemoteInputHandler.lastProcessedTime = mach_absolute_time()
-        }
-
-        let action = menuBarManager?.getMapping(for: buttonName) ?? RemoteAction.none
-        if pressed {
-            print("🔘 Button pressed: \(buttonName) → \(action.rawValue)")
-        }
-        executeAction(action, button: buttonName, pressed: pressed)
-    }
-    
-    private func handleSelectButton(pressed: Bool) {
-        if pressed && !isSelectPressed {
-            isSelectPressed = true
-            cursorController.isClickActive = true
-            cursorController.isDragging = true
-            rmDebug("🖱 Select pressed → mouseDown")
-            cursorController.mouseDown()
-        } else if !pressed && isSelectPressed {
-            isSelectPressed = false
-            cursorController.isDragging = false
-            rmDebug("🖱 Select released → mouseUp")
-            cursorController.mouseUp()
-            
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-                self?.cursorController.isClickActive = false
-            }
-        }
     }
 
-    // MARK: - Button Identification
-    
-    private func identifyButton(page: UInt32, usage: UInt32) -> String? {
-        HIDButtonMap.buttonName(page: page, usage: usage)
-    }
-    
-    // MARK: - Action Execution
-    
-    private func executeAction(_ action: RemoteAction, button: String, pressed: Bool, bypassDouble: Bool = false) {
-        if !bypassDouble, pressed,
-           let manager = menuBarManager,
-           manager.getDoubleClickMapping(for: button) != .none {
-            if let pending = pendingSingleClicks.removeValue(forKey: button) {
-                pending.cancel()
-                let doubleAction = manager.getDoubleClickMapping(for: button)
-                executeAction(doubleAction, button: "double:\(button)", pressed: true, bypassDouble: true)
-                return
-            }
-            let work = DispatchWorkItem { [weak self] in
-                guard let self else { return }
-                self.pendingSingleClicks.removeValue(forKey: button)
-                self.executeAction(action, button: button, pressed: true, bypassDouble: true)
-            }
-            pendingSingleClicks[button] = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + doubleClickInterval, execute: work)
-            return
+    /// IORegistry entry ID of the interface an element belongs to — stable while it is open,
+    /// and the same ID the NEW-01 probe lines log.
+    private static func interfaceID(of element: IOHIDElement) -> UInt64 {
+        let device = IOHIDElementGetDevice(element)
+        var entryID: UInt64 = 0
+        if IORegistryEntryGetRegistryEntryID(IOHIDDeviceGetService(device), &entryID) == KERN_SUCCESS {
+            return entryID
         }
-        // Every action is a single tap now, fired on press only.
-        guard pressed else { return }
-        // Click goes through the shared cursor state so it stays consistent with the trackpad path.
-        if action == .leftClick {
-            cursorController.performClick()
-            return
-        }
-        // `button` is already the MappingTarget.storageKey ("siri", "double:siri"), which is
-        // what execute needs to resolve the data-backed actions.
-        menuBarManager?.execute(action, storageKey: button)
+        return UInt64(UInt(bitPattern: Unmanaged.passUnretained(device).toOpaque()))
     }
 }
 

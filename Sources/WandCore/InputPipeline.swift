@@ -1,0 +1,164 @@
+import Foundation
+
+/// The remote's input path from raw reports to actions, as one injectable component (replaces
+/// the `RemoteInputHandler.lastProcessedButton/Time` globals — ARCH-06). Single-threaded: the
+/// App calls it from the main thread, which is also where its scheduler fires.
+///
+///     HID report ─▶ InputDeduplicator ─▶ logical down/up ─┬─▶ InputMediaKeyArbiter (evidence)
+///                                                         ├─▶ InputConnectFilter (NEW-04)
+///                                                         ├─▶ "select" → InputSelectClickState
+///                                                         └─▶ others   → InputDoubleClickResolver → onPerform
+///     media-key event ─▶ InputMediaKeyArbiter ─▶ pass / consume / hold → onMediaResolved
+///
+/// Disconnect rule (断连规则): every button still logically down gets a synthesized up
+/// (cause `.disconnected`) — select releases the mouse immediately — and parked double-click
+/// singles are dropped, not run. Held media events are handed back to the system.
+public final class InputPipeline {
+    public struct Configuration: Equatable {
+        public var mirrorWindow = InputTuning.mirrorWindow
+        public var mediaEvidenceWindow = InputTuning.mediaEvidenceWindow
+        public var mediaHoldWindow = InputTuning.mediaHoldWindow
+        public var doubleClickInterval = InputTuning.doubleClickInterval
+        public var clickActiveHold = InputTuning.clickActiveHold
+        public var connectSwallow = InputConnectSwallowPolicy.default
+
+        public init() {}
+    }
+
+    /// The button hard-wired to click / drag (its mapping is locked to leftClick).
+    public static let selectButton = "select"
+
+    public typealias BindingLookup = (_ button: String) -> (single: InputBinding, double: InputBinding?)
+
+    /// Current bindings of a button, read when a press is made.
+    public var bindingLookup: BindingLookup = { (InputBinding(action: .none, storageKey: $0), nil) }
+    public var onPerform: ((InputBinding) -> Void)?
+    public var onSelectDown: (() -> Void)?
+    public var onSelectUp: (() -> Void)?
+    public var onClickActiveChanged: ((Bool) -> Void)?
+    /// A held media-key event (ticket from `handleMediaKey`) was resolved.
+    public var onMediaResolved: ((Int, InputMediaKeyArbiter.Resolution) -> Void)?
+    /// `🔬 probe` lines (hardware facts still to be confirmed) and ordinary debug lines.
+    public var onProbe: ((String) -> Void)?
+    public var onDebug: ((String) -> Void)?
+
+    public let configuration: Configuration
+    private let clock: MonotonicClock
+    private let dedup: InputDeduplicator
+    private let arbiter: InputMediaKeyArbiter
+    private let resolver: InputDoubleClickResolver
+    private let select: InputSelectClickState
+    private let connectFilter: InputConnectFilter
+    /// Buttons whose press the connect filter swallowed; their release is swallowed too.
+    private var swallowed: Set<String> = []
+
+    public init(configuration: Configuration = Configuration(), clock: MonotonicClock, scheduler: InputScheduler) {
+        self.configuration = configuration
+        self.clock = clock
+        dedup = InputDeduplicator(mirrorWindow: configuration.mirrorWindow)
+        arbiter = InputMediaKeyArbiter(evidenceWindow: configuration.mediaEvidenceWindow,
+                                       holdWindow: configuration.mediaHoldWindow,
+                                       clock: clock, scheduler: scheduler)
+        resolver = InputDoubleClickResolver(interval: configuration.doubleClickInterval, clock: clock, scheduler: scheduler)
+        select = InputSelectClickState(hold: configuration.clickActiveHold, scheduler: scheduler)
+        connectFilter = InputConnectFilter(policy: configuration.connectSwallow)
+
+        resolver.onFire = { [weak self] in self?.onPerform?($0) }
+        resolver.onDrop = { [weak self] binding, reason in
+            self?.onDebug?("⏱ dropped pending single click \(binding.storageKey) → \(binding.action.rawValue) (\(reason))")
+        }
+        select.onMouseDown = { [weak self] in self?.onSelectDown?() }
+        select.onMouseUp = { [weak self] in self?.onSelectUp?() }
+        select.onClickActiveChanged = { [weak self] in self?.onClickActiveChanged?($0) }
+        arbiter.onResolve = { [weak self] in self?.onMediaResolved?($0, $1) }
+        arbiter.onProbe = { [weak self] in self?.onProbe?($0) }
+    }
+
+    public var isRemoteConnected: Bool { arbiter.isRemoteConnected }
+    public var isSelectPressed: Bool { select.isPressed }
+    public var isClickActive: Bool { select.isClickActive }
+
+    // MARK: - Lifecycle
+
+    /// The first interface of a connection is attached.
+    public func connectionStarted() {
+        connectFilter.arm(at: clock.now)
+        arbiter.remoteConnected()
+    }
+
+    /// The remote is gone (idempotent).
+    public func remoteDisconnected() {
+        for up in dedup.releaseAll(at: clock.now) { deliver(up) }
+        select.release(immediate: true)
+        resolver.cancelAll(reason: "remote disconnected")
+        arbiter.remoteDisconnected()
+        connectFilter.disarm()
+        swallowed.removeAll()
+    }
+
+    /// Mappings edited / reset, or the frontmost app changed: drop parked single clicks.
+    public func configurationChanged(reason: String) {
+        resolver.cancelAll(reason: reason)
+    }
+
+    // MARK: - Input
+
+    /// A raw HID button report. The disposition is returned for logging / side effects.
+    @discardableResult
+    public func handleHID(source: InputSource, button: String, phase: InputPhase) -> InputDeduplicator.Disposition {
+        let now = clock.now
+        let disposition = dedup.process(InputEvent(source: source, button: button, phase: phase, time: now))
+        switch disposition {
+        case .logicalDown:
+            deliver(InputLogicalEvent(button: button, phase: .down, time: now), from: source)
+        case .logicalUp:
+            deliver(InputLogicalEvent(button: button, phase: .up, time: now), from: source)
+        case .mirror(let spread):
+            onProbe?(String(format: "NEW-06 mirror %@ %@ from %@ +%.1fms after the press edge",
+                            button, phase.rawValue, source.description, spread * 1000))
+        case .ignored:
+            break
+        }
+        return disposition
+    }
+
+    /// A media-key event from the event tap (already mapped to a remote button name).
+    public func handleMediaKey(button: String, phase: InputPhase, isRepeat: Bool) -> InputMediaKeyArbiter.Verdict {
+        arbiter.handleMediaKey(button: button, phase: phase, isRepeat: isRepeat)
+    }
+
+    // MARK: - Logical events
+
+    /// `source`: the report that produced the edge (nil for synthesized ones), for probe lines.
+    private func deliver(_ event: InputLogicalEvent, from source: InputSource? = nil) {
+        arbiter.noteHID(event)
+        let button = event.button
+        switch event.phase {
+        case .down:
+            switch connectFilter.firstPress(at: event.time) {
+            case .notArmed:
+                break
+            case .swallow(let since):
+                onProbe?(String(format: "NEW-04 swallowed first press after connect: %@ from %@ (%.0fms after connect)",
+                                button, source?.description ?? "?", since * 1000))
+                swallowed.insert(button)
+                return
+            case .pass(let since):
+                onProbe?(String(format: "NEW-04 first press after connect NOT swallowed (policy %@): %@ from %@ (%.0fms after connect)",
+                                connectFilter.policy.isEnabled ? "on" : "off", button, source?.description ?? "?", since * 1000))
+            }
+            if button == Self.selectButton {
+                select.press()
+            } else {
+                let bindings = bindingLookup(button)
+                resolver.press(button: button, single: bindings.single, double: bindings.double, at: event.time)
+            }
+        case .up:
+            if swallowed.remove(button) != nil { return }
+            if button == Self.selectButton {
+                select.release(immediate: event.cause == .disconnected)
+            }
+            // Other buttons act on press only; their release matters once FEAT-01 (hold) lands.
+        }
+    }
+}
