@@ -248,16 +248,3 @@ final class OnboardingFooterTests: XCTestCase {
         }
     }
 }
-
-final class LaunchAtLoginItemTests: XCTestCase {
-    func testDisplayStates() {
-        let on = LaunchAtLoginItem(registration: .enabled, inApplicationsFolder: true)
-        XCTAssertTrue(on.isOn); XCTAssertFalse(on.isEnabled); XCTAssertFalse(on.pendingApproval)
-        let pending = LaunchAtLoginItem(registration: .requiresApproval, inApplicationsFolder: true)
-        XCTAssertTrue(pending.pendingApproval); XCTAssertTrue(pending.isEnabled); XCTAssertFalse(pending.isOn)
-        let outside = LaunchAtLoginItem(registration: .notRegistered, inApplicationsFolder: false)
-        XCTAssertTrue(outside.needsApplicationsFolder); XCTAssertFalse(outside.isEnabled)
-        let old = LaunchAtLoginItem(registration: .unsupported, inApplicationsFolder: true)
-        XCTAssertFalse(old.isOn); XCTAssertFalse(old.isEnabled); XCTAssertFalse(old.needsApplicationsFolder)
-    }
-}

@@ -28,7 +28,8 @@
 #     fresh temporary directory; nothing from ./Wand, ./Wand.app or .build is reused.
 #   - The final DMG is mounted and the app inside it is checked: universal binary, strict
 #     signature, hardened runtime, exact entitlements, version / build / commit in Info.plist,
-#     and (release) Gatekeeper acceptance.
+#     the login-item helper (universal, its own signature with the same identity and team,
+#     hardened runtime, identifier, build), and (release) Gatekeeper acceptance.
 #
 # Output in dist/ (DIST_DIR overrides): the DMG, <dmg>.sha256 and <name>.build-info.txt with
 # the source commit, versions, signing, and SHA-256 of the DMG and of the app binary.
@@ -133,11 +134,13 @@ trap cleanup EXIT
 echo "Building ${APP_NAME} ${VERSION} (build ${BUILD_NUMBER}) in $WORK..."
 # SwiftPM leaves per-scratch-path lock files in TMPDIR; keep them inside the work directory.
 mkdir -p "$WORK/tmp"
-TMPDIR="$WORK/tmp" WAND_SCRATCH_PATH="$WORK/spm" WAND_OUTPUT="$WORK/$APP_NAME" ./build.sh
+TMPDIR="$WORK/tmp" WAND_SCRATCH_PATH="$WORK/spm" WAND_OUTPUT="$WORK/$APP_NAME" \
+    WAND_HELPER_OUTPUT="$WORK/WandLoginHelper" ./build.sh
 
 # 2. Assemble + sign the app in a fresh directory.
 SIGN_TIMESTAMP="$([ "$MODE" = devtest ] && echo none || true)" \
-    BINARY="$WORK/$APP_NAME" OUTPUT_DIR="$WORK/app" SIGN_IDENTITY="$SIGN_IDENTITY" ./create_app_bundle.sh
+    BINARY="$WORK/$APP_NAME" HELPER_BINARY="$WORK/WandLoginHelper" OUTPUT_DIR="$WORK/app" \
+    SIGN_IDENTITY="$SIGN_IDENTITY" ./create_app_bundle.sh
 APP_BUNDLE="$WORK/app/${APP_NAME}.app"
 SOURCE_COMMIT="$(plutil -extract WandSourceCommit raw -o - "$APP_BUNDLE/Contents/Info.plist")"
 
@@ -223,6 +226,29 @@ plutil -convert xml1 -o "$WORK/expected.xml" "${APP_NAME}.entitlements"
 if ! diff -u "$WORK/expected.xml" "$WORK/actual.xml"; then
     fail "Signed entitlements differ from ${APP_NAME}.entitlements"
 fi
+
+# FEAT-03: the login-item helper, signed on its own with the same identity and team.
+HELPER_APP="$FINAL_APP/Contents/Library/LoginItems/WandLoginHelper.app"
+HELPER_BIN="$HELPER_APP/Contents/MacOS/WandLoginHelper"
+[ -x "$HELPER_BIN" ] || fail "Login-item helper missing at Contents/Library/LoginItems/WandLoginHelper.app"
+HELPER_ARCHS="$(lipo -archs "$HELPER_BIN")"
+for arch in x86_64 arm64; do
+    [[ " $HELPER_ARCHS " == *" $arch "* ]] || fail "Helper binary is missing the $arch slice (has: $HELPER_ARCHS)"
+done
+codesign --verify --strict "$HELPER_APP" || fail "Helper signature does not verify"
+HELPER_INFO="$(codesign -dvv "$HELPER_APP" 2>&1)"
+grep -q '^Identifier=com.wand.app.LoginHelper$' <<<"$HELPER_INFO" || fail "Helper identifier is not com.wand.app.LoginHelper"
+grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]*\([^)]*runtime' <<<"$HELPER_INFO" || fail "Helper is not signed with the hardened runtime"
+if [ "$MODE" = "release" ] || [ "$MODE" = "devtest" ]; then
+    grep -q '^Authority=Developer ID Application: ' <<<"$HELPER_INFO" || fail "Helper is not signed with a Developer ID Application identity"
+    APP_TEAM="$(sed -n 's/^TeamIdentifier=//p' <<<"$SIGN_INFO")"
+    HELPER_TEAM="$(sed -n 's/^TeamIdentifier=//p' <<<"$HELPER_INFO")"
+    [ -n "$APP_TEAM" ] && [ "$APP_TEAM" = "$HELPER_TEAM" ] || fail "Helper team ($HELPER_TEAM) differs from the app's ($APP_TEAM)"
+else
+    grep -q '^Signature=adhoc' <<<"$HELPER_INFO" || fail "Expected an ad-hoc signature on the helper"
+fi
+[ "$(plutil -extract CFBundleVersion raw -o - "$HELPER_APP/Contents/Info.plist")" = "$BUILD_NUMBER" ] \
+    || fail "Helper CFBundleVersion is not $BUILD_NUMBER"
 
 plist_value() { plutil -extract "$1" raw -o - "$FINAL_PLIST"; }
 [ "$(plist_value CFBundleShortVersionString)" = "$VERSION" ] || fail "CFBundleShortVersionString is not $VERSION"

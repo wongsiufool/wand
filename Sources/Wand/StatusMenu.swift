@@ -6,7 +6,6 @@
 //
 
 import AppKit
-import ServiceManagement
 import WandCore
 
 /// The menu bar item: template icon, 8 pt orange dot while a permission is missing, and the
@@ -26,10 +25,14 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     var onOpenOnboarding: (() -> Void)?
     var onQuit: (() -> Void)?
 
+    /// Registers / unregisters the login item (FEAT-03).
+    let launchAtLogin: LaunchAtLoginController
+
     /// `statusItem` is nil when only the menu is wanted (offscreen rendering).
-    init(statusItem: NSStatusItem?, status: AppStatus) {
+    init(statusItem: NSStatusItem?, status: AppStatus, launchAtLogin: LaunchAtLoginController = LaunchAtLoginController()) {
         self.statusItem = statusItem
         self.status = status
+        self.launchAtLogin = launchAtLogin
         super.init()
         menu.delegate = self
         menu.autoenablesItems = false
@@ -132,24 +135,13 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         menu.addItem(actionItem(tr("menu.quit"), #selector(quit), key: "q"))
     }
 
-    /// Launch at Login shows the real registration (switching it is FEAT-03, a later batch):
-    /// on when registered, "(Pending Approval)" opening Login Items settings, a tooltip when
-    /// Wand is not in /Applications.
+    /// Launch at Login (FEAT-03, design N2): the real registration; a click registers,
+    /// unregisters or opens Login Items settings; greyed out with a tooltip while Wand is not
+    /// in /Applications.
     private func launchAtLoginItem() -> NSMenuItem {
-        let registration: LaunchAtLoginItem.Registration
-        if #available(macOS 13.0, *) {
-            switch SMAppService.mainApp.status {
-            case .enabled: registration = .enabled
-            case .requiresApproval: registration = .requiresApproval
-            default: registration = .notRegistered
-            }
-        } else {
-            registration = .unsupported
-        }
-        let state = LaunchAtLoginItem(registration: registration,
-                                      inApplicationsFolder: Bundle.main.bundlePath.hasPrefix("/Applications/"))
+        let state = launchAtLogin.menuItem
         let title = tr("menu.launchAtLogin") + (state.pendingApproval ? tr("menu.launchAtLogin.pending") : "")
-        let item = NSMenuItem(title: title, action: state.pendingApproval ? #selector(openLoginItems) : nil, keyEquivalent: "")
+        let item = NSMenuItem(title: title, action: #selector(launchAtLoginClicked), keyEquivalent: "")
         item.target = self
         item.isEnabled = state.isEnabled
         item.state = state.isOn ? .on : .off
@@ -157,8 +149,9 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         return item
     }
 
-    @objc private func openLoginItems() {
-        if #available(macOS 13.0, *) { SMAppService.openSystemSettingsLoginItems() }
+    @objc private func launchAtLoginClicked() {
+        launchAtLogin.perform(launchAtLogin.menuItem.action)
+        rebuild()
     }
 
     private func actionItem(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
