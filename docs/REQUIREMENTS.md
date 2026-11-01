@@ -297,6 +297,7 @@ Wand 是一个 macOS 菜单栏应用，把 Apple Siri Remote（A1513/A1962、A25
 - **需求**：菜单中提供“登录时启动”开关。按决策 D1 保持 macOS 11 兼容：macOS 13+ 用 `SMAppService.mainApp`；macOS 11–12 用内置登录项 helper（`Contents/Library/LoginItems/` + `SMLoginItemSetEnabled`）。从 12 升级到 13 后，开关状态需能迁移到新机制，不出现重复启动。
 - **验收**：在 macOS 11、12、13 及最新版本上，开启后注销重登，Wand 自动启动且只启动一个实例；开关显示取实际状态，处理“待批准 / 在系统设置中被禁用 / 注册失败”。
 - **约束（审计）**：`SMAppService` 需要 macOS 13；helper 方案需对 helper 单独签名并纳入公证与 universal 构建（ENG-02）。
+- **菜单显示规则（设计走查 N2）**：已注册 → 勾选、可点，点击取消注册；待批准 → 标题后加“（待批准）”，点击跳转系统设置登录项；Wand 不在 /Applications → 灰显并提示“将 Wand 移到“应用程序”文件夹后可用”；macOS 11–12 与 13+ 行为一致（经 helper 实现）。当前版本在 FEAT-03 实现前暂以只读方式显示注册状态。
 
 ### FEAT-04 首次启动引导 · P1
 
