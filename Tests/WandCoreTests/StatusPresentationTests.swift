@@ -1,0 +1,160 @@
+import XCTest
+import WandCore
+
+private let a = DeviceID("pdu:A")
+private let b = DeviceID("pdu:B")
+
+final class RemoteRosterTests: XCTestCase {
+    func testConnectedFirstMostRecentlyUsedFirst() {
+        var roster = RemoteRoster()
+        roster.update(connected: [(a, .a2540)], primary: a, now: 10)
+        roster.update(connected: [(a, .a2540), (b, .a1513)], primary: b, now: 20)
+        XCTAssertEqual(roster.rows.map(\.id), [b, a])
+        roster.update(connected: [(a, .a2540), (b, .a1513)], primary: a, now: 30)   // a pressed
+        XCTAssertEqual(roster.rows.map(\.id), [a, b])
+        XCTAssertEqual(roster.connectedCount, 2)
+    }
+
+    func testDisconnectedRemoteStaysWithItsTime() {
+        var roster = RemoteRoster()
+        roster.update(connected: [(a, .a2540), (b, .a1513)], primary: a, now: 0)
+        roster.update(connected: [(a, .a2540)], primary: a, now: 100)
+        XCTAssertEqual(roster.rows.map(\.id), [a, b])
+        XCTAssertEqual(roster.entries[b]?.isConnected, false)
+        XCTAssertEqual(roster.entries[b]?.disconnectedAt, 100)
+        XCTAssertEqual(roster.connectedCount, 1)
+        XCTAssertEqual(roster.totalCount, 2)
+        XCTAssertEqual(RemoteRowStatus(roster.entries[b]!, now: 100 + 5 * 60 + 10), .disconnected(.minutes(5)))
+        XCTAssertEqual(RemoteRowStatus(roster.entries[a]!, now: 999), .connected)
+    }
+
+    func testReconnectClearsDisconnection() {
+        var roster = RemoteRoster()
+        roster.update(connected: [(a, .a2854)], primary: a, now: 0)
+        roster.update(connected: [], primary: nil, now: 5)
+        roster.update(connected: [(a, .a2854)], primary: a, now: 9)
+        XCTAssertEqual(roster.entries[a]?.isConnected, true)
+        XCTAssertNil(roster.entries[a]?.disconnectedAt)
+    }
+
+    func testBatteryDefaultsToUnavailableAndCanBeSet() {
+        var roster = RemoteRoster()
+        roster.update(connected: [(a, .a2540)], primary: a, now: 0)
+        XCTAssertEqual(roster.entries[a]?.battery, .unavailable)
+        roster.setBattery(.percent(15), for: a)
+        XCTAssertEqual(roster.entries[a]?.battery.isLow, true)
+        XCTAssertFalse(RemoteBattery.percent(20).isLow)
+    }
+
+    func testRelativeAgo() {
+        XCTAssertEqual(RelativeAgo(seconds: 0), .justNow)
+        XCTAssertEqual(RelativeAgo(seconds: 59), .justNow)
+        XCTAssertEqual(RelativeAgo(seconds: 60), .minutes(1))
+        XCTAssertEqual(RelativeAgo(seconds: 3599), .minutes(59))
+        XCTAssertEqual(RelativeAgo(seconds: 7300), .hours(2))
+        XCTAssertEqual(RelativeAgo(seconds: -5), .justNow)
+    }
+
+    func testSectionCount() {
+        XCTAssertEqual(RemoteSectionCount(connected: 0, total: 0), .none)
+        XCTAssertEqual(RemoteSectionCount(connected: 1, total: 1), .none)
+        XCTAssertEqual(RemoteSectionCount(connected: 2, total: 2), .count(2))
+        XCTAssertEqual(RemoteSectionCount(connected: 1, total: 2), .partial(connected: 1, total: 2))
+        XCTAssertEqual(RemoteSectionCount(connected: 0, total: 1), .partial(connected: 0, total: 1))
+    }
+}
+
+final class PermissionPromptTests: XCTestCase {
+    private func status(ax: Bool, im: PermissionAccess, tap: Bool = true) -> PermissionStatus {
+        PermissionStatus(accessibility: ax, inputMonitoring: im, eventTapRunning: tap, hidOpen: true)
+    }
+
+    func testPromptsAccessibilityFirst() {
+        XCTAssertEqual(PermissionPrompt.prompts(for: nil), [])
+        XCTAssertEqual(PermissionPrompt.prompts(for: status(ax: true, im: .granted)), [])
+        XCTAssertEqual(PermissionPrompt.prompts(for: status(ax: false, im: .granted)), [.accessibility])
+        XCTAssertEqual(PermissionPrompt.prompts(for: status(ax: true, im: .unknown)), [.inputMonitoring])
+        XCTAssertEqual(PermissionPrompt.prompts(for: status(ax: false, im: .denied)), [.accessibility, .inputMonitoring])
+        // A tap that is not running with both permissions granted is not a menu prompt.
+        XCTAssertEqual(PermissionPrompt.prompts(for: status(ax: true, im: .granted, tap: false)), [])
+    }
+
+    func testRevokedOnlyWhileRunning() {
+        XCTAssertEqual(PermissionPrompt.revoked(from: nil, to: status(ax: false, im: .denied)), [])
+        XCTAssertEqual(PermissionPrompt.revoked(from: status(ax: true, im: .granted), to: status(ax: false, im: .granted)),
+                       [.accessibility])
+        XCTAssertEqual(PermissionPrompt.revoked(from: status(ax: true, im: .granted), to: status(ax: true, im: .denied)),
+                       [.inputMonitoring])
+        XCTAssertEqual(PermissionPrompt.revoked(from: status(ax: false, im: .denied), to: status(ax: false, im: .denied)), [])
+        XCTAssertEqual(PermissionPrompt.revoked(from: status(ax: false, im: .denied), to: status(ax: true, im: .granted)), [])
+    }
+}
+
+final class OnboardingChecklistTests: XCTestCase {
+    private func status(ax: Bool = true, im: PermissionAccess = .granted, tap: Bool = true) -> PermissionStatus {
+        PermissionStatus(accessibility: ax, inputMonitoring: im, eventTapRunning: tap, hidOpen: true)
+    }
+
+    func testEverythingDone() {
+        let c = OnboardingChecklist(status: status(), tapAttempts: 0,
+                                    remote: OnboardingRemoteProgress(model: .a2540, firstButton: "playPause", touchSeen: true))
+        XCTAssertEqual(c.accessibility.state, .ok)
+        XCTAssertEqual(c.inputMonitoring.state, .ok)
+        XCTAssertEqual(c.remote.state, .ok)
+        XCTAssertEqual(c.remote.status, .ready)
+        XCTAssertNil(c.remote.button)
+        XCTAssertEqual(c.footer, .allDone)
+        XCTAssertEqual(c.remote.steps.last?.1, .battery(.unavailable))
+        XCTAssertEqual(c.remote.steps.last?.0, .todo)
+    }
+
+    func testMissingPermissionsOfferSettings() {
+        let c = OnboardingChecklist(status: status(ax: false, im: .denied, tap: false), tapAttempts: 3, remote: OnboardingRemoteProgress())
+        XCTAssertEqual(c.accessibility.button, .openAccessibilitySettings)
+        XCTAssertEqual(c.inputMonitoring.status, .notGranted)
+        XCTAssertEqual(c.inputMonitoring.button, .openInputMonitoringSettings)
+        XCTAssertEqual(c.footer, .requiredMissing)
+    }
+
+    func testGrantedButTapNotRunningOffersRetryWithAttempts() {
+        let c = OnboardingChecklist(status: status(tap: false), tapAttempts: 2, remote: OnboardingRemoteProgress())
+        XCTAssertEqual(c.inputMonitoring.state, .warn)
+        XCTAssertEqual(c.inputMonitoring.status, .tapNotRunning)
+        XCTAssertEqual(c.inputMonitoring.button, .retry)
+        XCTAssertEqual(c.inputMonitoring.steps.map(\.1), [.permissionGranted, .tapFailed(attempts: 2)])
+        XCTAssertEqual(c.footer, .requiredDoneTapPending)
+    }
+
+    func testTapWaitsForAccessibilityInsteadOfBlamingInputMonitoring() {
+        let c = OnboardingChecklist(status: status(ax: false, tap: false), tapAttempts: 1, remote: OnboardingRemoteProgress())
+        XCTAssertEqual(c.inputMonitoring.steps.map(\.1), [.permissionGranted, .tapWaitingForAccessibility])
+        XCTAssertNil(c.inputMonitoring.button)
+    }
+
+    func testRemoteStepsProgress() {
+        var progress = OnboardingRemoteProgress()
+        var c = OnboardingChecklist(status: status(), tapAttempts: 0, remote: progress)
+        XCTAssertEqual(c.remote.steps.map(\.0), [.wait, .todo, .todo, .todo])
+        XCTAssertEqual(c.remote.button, .pairingGuide)
+
+        progress.model = .a2854
+        c = OnboardingChecklist(status: status(), tapAttempts: 0, remote: progress)
+        XCTAssertEqual(c.remote.steps.map(\.1), [.deviceFound(.a2854), .pressAnyKey, .swipePrompt, .battery(.unavailable)])
+        XCTAssertEqual(c.remote.steps.map(\.0), [.ok, .wait, .wait, .todo])
+
+        progress.firstButton = "menu"
+        c = OnboardingChecklist(status: status(), tapAttempts: 0, remote: progress)
+        XCTAssertEqual(c.remote.steps[1].1, .keyReceived("menu"))
+        XCTAssertEqual(c.remote.state, .wait)
+
+        progress.touchSeen = true
+        c = OnboardingChecklist(status: status(), tapAttempts: 0, remote: progress)
+        XCTAssertEqual(c.remote.state, .ok)
+    }
+
+    func testUnknownStatusBeforeFirstSampleIsNotReady() {
+        let c = OnboardingChecklist(status: nil, tapAttempts: 0, remote: OnboardingRemoteProgress())
+        XCTAssertEqual(c.footer, .requiredMissing)
+        XCTAssertEqual(c.accessibility.state, .warn)
+    }
+}

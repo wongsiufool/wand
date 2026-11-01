@@ -22,6 +22,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var permissionMonitor: PermissionMonitor?
     private var touchHandler: TouchHandler?
     private var actionExecutor: ActionExecutor?
+    /// What the menu and the onboarding window show (permissions, remotes, checks).
+    private var appStatus: AppStatus?
     /// The remote's whole input path (HID + media-key tap), injected into both adapters.
     private var inputPipeline: InputPipeline?
     /// Remotes and their HID interfaces, from matching to the pipeline (WandCore).
@@ -62,7 +64,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.isVisible = true
         
         // Initialize menu bar manager
-        menuBarManager = MenuBarManager(statusItem: statusItem)
+        let appStatus = AppStatus()
+        self.appStatus = appStatus
+        menuBarManager = MenuBarManager(statusItem: statusItem, appStatus: appStatus)
         if CommandLine.arguments.contains("--show-panel") {
             menuBarManager.showRemotePanel()
         }
@@ -94,8 +98,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let lifecycle = DeviceLifecycle(scheduler: InputMainQueueScheduler(), pipeline: pipeline)
         lifecycle.onDebug = { $0.hasPrefix("NEW-01") ? rmProbe($0) : rmDebug($0) }
         lifecycle.perform = { [weak self] action in self?.remoteInputHandler?.perform(action) }
-        lifecycle.onStatusChanged = { [weak self] status in
+        lifecycle.onStatusChanged = { [weak self, weak lifecycle] status in
             rmDebug("🛰 remotes connected: \(status.connectedCount), primary \(status.primary?.description ?? "none")")
+            if let registry = lifecycle?.registry { self?.appStatus?.remotesChanged(registry) }
             // Any remote connected → connected; the model shown is the most recently connected
             // or pressed remote's (the panel's multi-device UI is a later step).
             if let model = status.primaryModel { self?.menuBarManager.updateRemoteModel(model) }
@@ -129,6 +134,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         touchHandler?.onPinch = { [weak menuBarManager] in
             menuBarManager?.showRemotePanel()
         }
+        touchHandler?.onTouchActivity = { [weak appStatus] in appStatus?.touchActivity() }
         // Tap-to-click respects the panel toggle, read live on each tap.
         touchHandler?.isTapEnabled = { [weak menuBarManager] in
             menuBarManager?.tapToClickEnabled ?? true
@@ -141,6 +147,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         remoteInputHandler?.onButtonActivity = { [weak self] in
             self?.touchHandler?.tryReconnectTrackpad()
         }
+        remoteInputHandler?.onButtonAccepted = { [weak appStatus] in appStatus?.buttonAccepted($0) }
         
         // Start remote detection
         remoteDetector = RemoteDetector(lifecycle: lifecycle)
@@ -172,8 +179,21 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             self?.remoteDetector?.stopDetection()
             self?.remoteDetector?.startDetection()
         }
+        monitor.onChange = { [weak appStatus] status in
+            // Revoked while running: menu dot + one notification, no onboarding window.
+            PermissionNotifier.notifyRevoked(PermissionPrompt.revoked(from: appStatus?.permission, to: status))
+            appStatus?.permissionChanged(status)
+        }
+        monitor.onTapRetry = { [weak appStatus] in appStatus?.tapRetried(attempts: $0) }
+        menuBarManager.onSamplePermissions = { [weak monitor] in monitor?.sampleNow(retry: false) }
+        menuBarManager.onRetryEventTap = { [weak monitor] in monitor?.sampleNow(retry: true) }
         monitor.start()
         permissionMonitor = monitor
+
+        // FEAT-04: the checklist opens by itself on the first launch only.
+        if !UserDefaults.standard.bool(forKey: OnboardingWindowController.shownKey) {
+            menuBarManager.showOnboarding()
+        }
 
         // Install the CoreAudio volume listener + baseline now, so the first remote volume
         // press already has something to revert AVRCP's system-volume change to.

@@ -24,6 +24,9 @@ final class PermissionMonitor {
 
     /// Called with every status change (the menu / panel / onboarding will show it).
     var onChange: ((PermissionStatus) -> Void)?
+    /// Called after each automatic event-tap retry that failed, with the attempts so far.
+    var onTapRetry: ((Int) -> Void)?
+    private var tapAttempts = 0
     private(set) var status: PermissionStatus?
 
     private let interceptor: MediaKeyInterceptor
@@ -64,7 +67,13 @@ final class PermissionMonitor {
         }
     }
 
-    private func sample() {
+    /// Sample now. `retry: false` only reports (the onboarding window polls every second
+    /// without speeding up the 5 s retries).
+    func sampleNow(retry: Bool) {
+        sample(retry: retry)
+    }
+
+    private func sample(retry: Bool = true) {
         let inputMonitoring = Self.inputMonitoringAccess()
         // HID delivery stops when Input Monitoring is withdrawn; re-open once it is back.
         if inputMonitoring == .denied { hidOpen = false }
@@ -79,9 +88,16 @@ final class PermissionMonitor {
                 NotificationCenter.default.post(name: .wandPermissionStatusChanged, object: self,
                                                 userInfo: ["status": status])
             case .retryEventTap:
-                if interceptor.start() { sampleSoon() }
+                guard retry else { continue }
+                if interceptor.start() {
+                    tapAttempts = 0
+                    sampleSoon()
+                } else {
+                    tapAttempts += 1
+                    onTapRetry?(tapAttempts)
+                }
             case .retryHID:
-                guard HIDOpenProbe.canOpen() else { continue }
+                guard retry, HIDOpenProbe.canOpen() else { continue }
                 rmDebug("🔐 HID can be opened again; restarting detection")
                 restartHID()
                 hidOpen = true

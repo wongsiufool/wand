@@ -1,0 +1,129 @@
+//
+//  AppStatus.swift
+//  Wand
+//
+//  What the menu bar menu and the onboarding window show: permissions, remotes, checks
+//
+
+import AppKit
+import WandCore
+
+/// One observable place for the state the menu and the onboarding window display (design v2
+/// ⑨ ⑪ ⑫). Fed by the app delegate; posts `didChange` on every change. Main thread only.
+final class AppStatus {
+    static let didChange = Notification.Name("WandAppStatusDidChange")
+
+    private(set) var permission: PermissionStatus?
+    /// Automatic event-tap retries since the tap last ran (shown in onboarding).
+    private(set) var tapAttempts = 0
+    private(set) var roster = RemoteRoster()
+    /// Storage key of the first accepted remote press this launch.
+    private(set) var firstButton: String?
+    /// Whether the trackpad produced a valid touch this launch.
+    private(set) var touchSeen = false
+
+    private let clock: MonotonicClock
+    var now: TimeInterval { clock.now }
+
+    init(clock: MonotonicClock = SystemClock()) {
+        self.clock = clock
+    }
+
+    func permissionChanged(_ status: PermissionStatus) {
+        permission = status
+        if status.eventTapRunning { tapAttempts = 0 }
+        changed()
+    }
+
+    func tapRetried(attempts: Int) {
+        tapAttempts = attempts
+        changed()
+    }
+
+    /// Re-read the remotes from the registry (connected set and most recently used).
+    func remotesChanged(_ registry: DeviceRegistry) {
+        let connected = registry.devices.map { (id: $0.id, model: $0.model) }
+        roster.update(connected: connected, primary: registry.status.primary, now: now)
+        changed()
+    }
+
+    /// Battery reading for a remote (FEAT-07 will call this; nothing can read it yet).
+    func setBattery(_ battery: RemoteBattery, for id: DeviceID) {
+        roster.setBattery(battery, for: id)
+        changed()
+    }
+
+    func buttonAccepted(_ storageKey: String) {
+        guard firstButton == nil else { return }
+        firstButton = storageKey
+        changed()
+    }
+
+    func touchActivity() {
+        guard !touchSeen else { return }
+        touchSeen = true
+        changed()
+    }
+
+    /// The remote check of the onboarding window: the most recently used connected remote.
+    var onboardingProgress: OnboardingRemoteProgress {
+        let current = roster.rows.first { $0.isConnected }
+        return OnboardingRemoteProgress(model: current?.model, firstButton: firstButton, touchSeen: touchSeen,
+                                        battery: current?.battery ?? .unavailable)
+    }
+
+    private func changed() {
+        NotificationCenter.default.post(name: Self.didChange, object: self)
+    }
+}
+
+// MARK: - Display text shared by the menu and the onboarding window
+
+extension AppleRemoteModel {
+    /// "Siri Remote (2nd gen)", without the model number.
+    var shortName: String { tr("remote.name.\(rawValue)") }
+}
+
+extension RemoteBattery {
+    /// "78%", "15% · Low" or "Battery unavailable".
+    var displayText: String {
+        switch self {
+        case .unavailable: return tr("battery.unavailable")
+        case .percent(let p): return String(format: tr(isLow ? "battery.low" : "battery.percent"), p)
+        }
+    }
+}
+
+extension RelativeAgo {
+    var displayText: String {
+        switch self {
+        case .justNow: return tr("time.justNow")
+        case .minutes(let n): return String(format: tr("time.minutesAgo"), n)
+        case .hours(let n): return String(format: tr("time.hoursAgo"), n)
+        }
+    }
+}
+
+extension RemoteRowStatus {
+    var displayText: String {
+        switch self {
+        case .connected: return tr("remote.status.connected")
+        case .disconnected(let ago): return String(format: tr("remote.status.disconnectedAgo"), ago.displayText)
+        }
+    }
+}
+
+/// Opens the Privacy & Security pane for a permission.
+enum SystemSettings {
+    static func open(_ prompt: PermissionPrompt) {
+        let anchor = prompt == .accessibility ? "Privacy_Accessibility" : "Privacy_ListenEvent"
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)"),
+           NSWorkspace.shared.open(url) {
+            return
+        }
+        // Fall back to the System Settings (System Preferences) main window.
+        if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.systempreferences") {
+            NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration())
+        }
+    }
+}

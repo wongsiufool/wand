@@ -19,10 +19,27 @@ enum WandLog {
     /// Set once logging fails, so the failure is reported a single time (queue only).
     private static var reportedFailure = false
 
+    private static let overrideLock = NSLock()
+    private static var debugOverride: Bool?
+
+    /// The menu's "Debug Logging" switch: in memory only, so it is off again at the next launch
+    /// (design v2: no high-frequency logging left on for weeks). nil = follow the `debugLogging`
+    /// default, which `defaults write` can set to debug the launch itself.
+    static var debugLoggingOverride: Bool? {
+        get { overrideLock.lock(); defer { overrideLock.unlock() }; return debugOverride }
+        set { overrideLock.lock(); debugOverride = newValue; overrideLock.unlock() }
+    }
+
+    /// The log file (it may not exist yet).
+    static var fileURL: URL {
+        LogPolicy.directory(home: FileManager.default.homeDirectoryForCurrentUser)
+            .appendingPathComponent(LogPolicy.fileName)
+    }
+
     static func isEnabled(_ level: LogLevel) -> Bool {
         let defaults = UserDefaults.standard
         return LogPolicy.isEnabled(level,
-                                   debugLogging: defaults.object(forKey: LogPolicy.debugLoggingKey) as? Bool,
+                                   debugLogging: debugLoggingOverride ?? defaults.object(forKey: LogPolicy.debugLoggingKey) as? Bool,
                                    probeLogging: defaults.object(forKey: LogPolicy.probeLoggingKey) as? Bool)
     }
 

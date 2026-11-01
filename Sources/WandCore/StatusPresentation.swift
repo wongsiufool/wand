@@ -1,0 +1,271 @@
+import Foundation
+
+// 菜单栏与首次引导的状态判定（设计稿 v2 ⑨ ⑪ ⑫，FEAT-04，BUG-10）。
+// What the menu bar menu and the onboarding window show, decided from plain state so it can be
+// tested; the App only localizes and draws.
+
+// MARK: - Remotes seen this launch
+
+extension AppleRemoteModel {
+    /// Model number shown under the remote's name ("A2540"); nil when unknown.
+    public var modelNumber: String? {
+        switch self {
+        case .a1513: return "A1513"
+        case .a2540: return "A2540"
+        case .a2854: return "A2854"
+        case .unknown: return nil
+        }
+    }
+}
+
+/// Battery level of a remote. FEAT-07 has no reading yet, so it is always `.unavailable`.
+public enum RemoteBattery: Equatable {
+    case unavailable
+    case percent(Int)
+
+    /// Below 20 %: shown in orange with "· Low".
+    public var isLow: Bool {
+        if case .percent(let p) = self { return p < 20 }
+        return false
+    }
+}
+
+/// How long ago, for "Disconnected · 5 min ago".
+public enum RelativeAgo: Equatable {
+    case justNow
+    case minutes(Int)
+    case hours(Int)
+
+    public init(seconds: TimeInterval) {
+        let s = max(0, seconds)
+        if s < 60 { self = .justNow } else if s < 3600 { self = .minutes(Int(s / 60)) } else { self = .hours(Int(s / 3600)) }
+    }
+}
+
+/// Every remote seen since launch: connected ones, and disconnected ones kept until quit.
+public struct RemoteRoster: Equatable {
+    public struct Entry: Equatable {
+        public let id: DeviceID
+        public let model: AppleRemoteModel
+        public internal(set) var isConnected: Bool
+        /// When it disconnected (monotonic seconds), nil while connected.
+        public internal(set) var disconnectedAt: TimeInterval?
+        /// Last connect or press (monotonic seconds); orders the connected rows.
+        public internal(set) var lastUsed: TimeInterval
+        public var battery: RemoteBattery = .unavailable
+    }
+
+    public private(set) var entries: [DeviceID: Entry] = [:]
+
+    public init() {}
+
+    /// Apply the registry's current state: `connected` are the devices present now, `primary`
+    /// the most recently connected or pressed one.
+    public mutating func update(connected: [(id: DeviceID, model: AppleRemoteModel)], primary: DeviceID?,
+                                now: TimeInterval) {
+        let present = Set(connected.map(\.id))
+        for (id, model) in connected {
+            if var entry = entries[id] {
+                if !entry.isConnected { entry.lastUsed = now }
+                entry.isConnected = true
+                entry.disconnectedAt = nil
+                entries[id] = entry
+            } else {
+                entries[id] = Entry(id: id, model: model, isConnected: true, disconnectedAt: nil, lastUsed: now)
+            }
+        }
+        for (id, entry) in entries where entry.isConnected && !present.contains(id) {
+            entries[id]?.isConnected = false
+            entries[id]?.disconnectedAt = now
+        }
+        if let primary = primary, entries[primary]?.isConnected == true, rows.first?.id != primary {
+            entries[primary]?.lastUsed = now
+        }
+    }
+
+    public mutating func setBattery(_ battery: RemoteBattery, for id: DeviceID) {
+        entries[id]?.battery = battery
+    }
+
+    /// Menu order: connected first, most recently used first; then disconnected, most recently
+    /// disconnected first. Ties by id, so the order is stable.
+    public var rows: [Entry] {
+        entries.values.sorted { a, b in
+            if a.isConnected != b.isConnected { return a.isConnected }
+            if a.isConnected {
+                return a.lastUsed != b.lastUsed ? a.lastUsed > b.lastUsed : a.id < b.id
+            }
+            let da = a.disconnectedAt ?? 0, db = b.disconnectedAt ?? 0
+            return da != db ? da > db : a.id < b.id
+        }
+    }
+
+    public var connectedCount: Int { entries.values.filter(\.isConnected).count }
+    public var totalCount: Int { entries.count }
+}
+
+// MARK: - Menu
+
+/// Right side of the "Remotes" section title.
+public enum RemoteSectionCount: Equatable {
+    case none
+    case count(Int)
+    case partial(connected: Int, total: Int)
+
+    /// "1 / 2 Connected" once a remote has dropped out; "2 Connected" for several; nothing for one.
+    public init(connected: Int, total: Int) {
+        if total == 0 { self = .none } else if connected < total { self = .partial(connected: connected, total: total) } else if connected >= 2 { self = .count(connected) } else { self = .none }
+    }
+}
+
+/// What a device row shows under the name.
+public enum RemoteRowStatus: Equatable {
+    case connected
+    case disconnected(RelativeAgo)
+
+    public init(_ entry: RemoteRoster.Entry, now: TimeInterval) {
+        if entry.isConnected { self = .connected } else { self = .disconnected(RelativeAgo(seconds: now - (entry.disconnectedAt ?? now))) }
+    }
+}
+
+/// A permission the menu asks for in its first item(s).
+public enum PermissionPrompt: Equatable {
+    case accessibility, inputMonitoring
+
+    /// Missing permissions, Accessibility first (without it no mapping works at all).
+    public static func prompts(for status: PermissionStatus?) -> [PermissionPrompt] {
+        guard let status = status else { return [] }
+        var prompts: [PermissionPrompt] = []
+        if !status.accessibility { prompts.append(.accessibility) }
+        if status.inputMonitoring != .granted { prompts.append(.inputMonitoring) }
+        return prompts
+    }
+
+    /// Permissions that were granted in `old` and are not in `new`: revoked while running.
+    /// Nothing at launch (no `old`), so a first run with missing permissions does not notify.
+    public static func revoked(from old: PermissionStatus?, to new: PermissionStatus) -> [PermissionPrompt] {
+        guard let old = old else { return [] }
+        var revoked: [PermissionPrompt] = []
+        if old.accessibility && !new.accessibility { revoked.append(.accessibility) }
+        if old.inputMonitoring == .granted && new.inputMonitoring != .granted { revoked.append(.inputMonitoring) }
+        return revoked
+    }
+}
+
+// MARK: - Onboarding checklist (⑫)
+
+public enum OnboardingState: Equatable {
+    case ok, warn, wait, todo
+}
+
+/// What the remote check has seen so far this launch.
+public struct OnboardingRemoteProgress: Equatable {
+    /// The remote shown (most recently used connected one), nil when none is connected.
+    public var model: AppleRemoteModel?
+    /// Storage key of the first accepted press ("playPause"), nil until one arrives.
+    public var firstButton: String?
+    public var touchSeen: Bool
+    public var battery: RemoteBattery
+
+    public init(model: AppleRemoteModel? = nil, firstButton: String? = nil, touchSeen: Bool = false,
+                battery: RemoteBattery = .unavailable) {
+        self.model = model
+        self.firstButton = firstButton
+        self.touchSeen = touchSeen
+        self.battery = battery
+    }
+}
+
+public struct OnboardingChecklist: Equatable {
+    public enum Status: Equatable {
+        case granted, notGranted, tapNotRunning, checking, ready
+    }
+
+    public enum Button: Equatable {
+        case openAccessibilitySettings, openInputMonitoringSettings, retry, pairingGuide
+    }
+
+    public enum Step: Equatable {
+        case permissionGranted
+        /// The tap could not be created; `attempts` automatic retries so far.
+        case tapFailed(attempts: Int)
+        case tapWaitingForAccessibility
+        case deviceFound(AppleRemoteModel)
+        case waitingForDevice
+        case keyReceived(String)
+        case pressAnyKey
+        case keysPending
+        case touchReceived
+        case swipePrompt
+        case touchPending
+        case battery(RemoteBattery)
+    }
+
+    public struct Row: Equatable {
+        public let state: OnboardingState
+        public let status: Status
+        public let button: Button?
+        public let steps: [(OnboardingState, Step)]
+
+        public static func == (a: Row, b: Row) -> Bool {
+            a.state == b.state && a.status == b.status && a.button == b.button
+                && a.steps.map(\.0) == b.steps.map(\.0) && a.steps.map(\.1) == b.steps.map(\.1)
+        }
+    }
+
+    public enum Footer: Equatable {
+        /// Accessibility or Input Monitoring still missing.
+        case requiredMissing
+        /// Both granted; the media-key tap is not running yet.
+        case requiredDoneTapPending
+        case allDone
+    }
+
+    public let accessibility: Row
+    public let inputMonitoring: Row
+    public let remote: Row
+    public let footer: Footer
+
+    public init(status: PermissionStatus?, tapAttempts: Int, remote progress: OnboardingRemoteProgress) {
+        let ax = status?.accessibility ?? false
+        let im = status?.inputMonitoring ?? .unknown
+        let tap = status?.eventTapRunning ?? false
+
+        accessibility = ax
+            ? Row(state: .ok, status: .granted, button: nil, steps: [])
+            : Row(state: .warn, status: .notGranted, button: .openAccessibilitySettings, steps: [])
+
+        if im != .granted {
+            inputMonitoring = Row(state: .warn, status: .notGranted, button: .openInputMonitoringSettings, steps: [])
+        } else if tap {
+            inputMonitoring = Row(state: .ok, status: .granted, button: nil, steps: [])
+        } else {
+            inputMonitoring = Row(state: .warn, status: .tapNotRunning, button: ax ? .retry : nil, steps: [
+                (.ok, .permissionGranted),
+                ax ? (.warn, .tapFailed(attempts: tapAttempts)) : (.warn, .tapWaitingForAccessibility),
+            ])
+        }
+
+        var steps: [(OnboardingState, Step)] = []
+        if let model = progress.model {
+            steps.append((.ok, .deviceFound(model)))
+            steps.append(progress.firstButton.map { (.ok, .keyReceived($0)) } ?? (.wait, .pressAnyKey))
+            steps.append(progress.touchSeen ? (.ok, .touchReceived) : (.wait, .swipePrompt))
+        } else {
+            steps.append((.wait, .waitingForDevice))
+            steps.append(progress.firstButton.map { (.ok, .keyReceived($0)) } ?? (.todo, .keysPending))
+            steps.append(progress.touchSeen ? (.ok, .touchReceived) : (.todo, .touchPending))
+        }
+        if case .percent = progress.battery {
+            steps.append((progress.battery.isLow ? .warn : .ok, .battery(progress.battery)))
+        } else {
+            steps.append((.todo, .battery(.unavailable)))
+        }
+        let ready = progress.model != nil && progress.firstButton != nil && progress.touchSeen
+        remote = ready
+            ? Row(state: .ok, status: .ready, button: nil, steps: steps)
+            : Row(state: .wait, status: .checking, button: .pairingGuide, steps: steps)
+
+        footer = !(ax && im == .granted) ? .requiredMissing : (tap ? .allDone : .requiredDoneTapPending)
+    }
+}

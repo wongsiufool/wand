@@ -202,10 +202,16 @@ enum ScrollSpeed: String, CaseIterable {
 class MenuBarManager {
     
     private let statusItem: NSStatusItem
-    private let menu: NSMenu
-    private let statusMenuItem: NSMenuItem
+    private let appStatus: AppStatus
+    /// Menu bar icon and menu (design v2 ⑨ / ⑪).
+    private var statusMenu: StatusMenuController?
     private var remotePanelController: RemotePanelController?
     private var pairingGuideController: PairingGuideController?
+    private var onboardingController: OnboardingWindowController?
+
+    /// Onboarding hooks into the permission monitor (set by the app delegate).
+    var onSamplePermissions: (() -> Void)?
+    var onRetryEventTap: (() -> Void)?
     private(set) var isConnected = false
     private(set) var remoteModel: AppleRemoteModel = .unknown
     
@@ -246,10 +252,9 @@ class MenuBarManager {
         UserDefaults.standard.set(enabled, forKey: "tapToClickEnabled")
     }
 
-    init(statusItem: NSStatusItem) {
+    init(statusItem: NSStatusItem, appStatus: AppStatus) {
         self.statusItem = statusItem
-        self.menu = NSMenu()
-        self.statusMenuItem = NSMenuItem(title: tr("status.disconnected"), action: nil, keyEquivalent: "")
+        self.appStatus = appStatus
 
         migrateFromLegacyDomain()
         loadConfiguration()
@@ -263,7 +268,11 @@ class MenuBarManager {
         if UserDefaults.standard.object(forKey: "tapToClickEnabled") != nil {
             tapToClickEnabled = UserDefaults.standard.bool(forKey: "tapToClickEnabled")
         }
-        setupMenuBar()
+        let statusMenu = StatusMenuController(statusItem: statusItem, status: appStatus)
+        statusMenu.onOpenPanel = { [weak self] in self?.showRemotePanel() }
+        statusMenu.onOpenOnboarding = { [weak self] in self?.showOnboarding() }
+        statusMenu.onQuit = { [weak self] in self?.quitApp() }
+        self.statusMenu = statusMenu
     }
     
     /// One-time carry-over from the app's previous bundle id (com.mavrick.app) after the rename
@@ -312,87 +321,20 @@ class MenuBarManager {
         MappingConfigStore.saveAppActions(appActions, to: UserDefaults.standard)
     }
     
-    /// Procedurally draw the menu-bar icon — a Siri Remote silhouette: a tall rounded body
-    /// with the trackpad punched out as a circle near the top (even-odd fill). Rendered as a
-    /// template image so macOS tints it to match the menu bar in light/dark mode.
-    private static func makeRemoteIcon() -> NSImage {
-        let pt: CGFloat = 18
-        let image = NSImage(size: NSSize(width: pt, height: pt), flipped: true) { rect in
-            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            let s = rect.width
-
-            ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-
-            // Remote body: a slim, tall rounded bar.
-            let body = CGRect(x: 0.34 * s, y: 0.10 * s, width: 0.32 * s, height: 0.80 * s)
-            // Trackpad: a circle cut out near the top (y is small = top in this flipped context).
-            let padR: CGFloat = 0.11 * s
-            let trackpad = CGRect(x: 0.50 * s - padR, y: 0.30 * s - padR,
-                                  width: 2 * padR, height: 2 * padR)
-
-            let path = CGMutablePath()
-            path.addPath(CGPath(roundedRect: body, cornerWidth: 0.16 * s, cornerHeight: 0.16 * s, transform: nil))
-            path.addEllipse(in: trackpad)
-
-            ctx.addPath(path)
-            ctx.fillPath(using: .evenOdd)
-            return true
+    /// First-run checklist (FEAT-04); also what the menu's "Pairing Guide…" opens. Its
+    /// "Pairing Guide…" button opens the detailed pairing steps.
+    func showOnboarding() {
+        if onboardingController == nil {
+            let controller = OnboardingWindowController(status: appStatus)
+            controller.onSampleNow = { [weak self] in self?.onSamplePermissions?() }
+            controller.onRetryEventTap = { [weak self] in self?.onRetryEventTap?() }
+            controller.onOpenPairingGuide = { [weak self] in self?.showPairingGuide() }
+            onboardingController = controller
         }
-        image.isTemplate = true
-        return image
+        onboardingController?.show()
     }
 
-    private func setupMenuBar() {
-        // Configure the button (the visible icon in menu bar)
-        guard let button = statusItem.button else {
-            return
-        }
-        
-        button.image = Self.makeRemoteIcon()
-        button.title = ""
-        
-        rebuildMenu()
-        statusItem.menu = menu
-    }
-    
-    private func rebuildMenu() {
-        menu.removeAllItems()
-        
-        // Title
-        let titleItem = NSMenuItem(title: tr("menu.title"), action: nil, keyEquivalent: "")
-        titleItem.isEnabled = false
-        menu.addItem(titleItem)
-        
-        menu.addItem(NSMenuItem.separator())
-        
-        // Status
-        statusMenuItem.isEnabled = false
-        menu.addItem(statusMenuItem)
-        
-        menu.addItem(NSMenuItem.separator())
-
-        // Pairing help sits right under the status line — a disconnected user is looking there.
-        let pairingItem = NSMenuItem(title: tr("menu.pairingGuide"), action: #selector(openPairingGuide), keyEquivalent: "")
-        pairingItem.target = self
-        menu.addItem(pairingItem)
-
-        let panelItem = NSMenuItem(title: tr("menu.openPanel"), action: #selector(openRemotePanel), keyEquivalent: ",")
-        panelItem.target = self
-        menu.addItem(panelItem)
-
-        menu.addItem(NSMenuItem.separator())
-
-        // Quit
-        let quitItem = NSMenuItem(title: tr("menu.quit"), action: #selector(quitApp), keyEquivalent: "q")
-        quitItem.target = self
-        menu.addItem(quitItem)
-    }
-    
-    @objc private func openRemotePanel() {
-        showRemotePanel()
-    }
-
-    @objc private func openPairingGuide() {
+    private func showPairingGuide() {
         if pairingGuideController == nil {
             pairingGuideController = PairingGuideController()
         }
@@ -416,8 +358,6 @@ class MenuBarManager {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             self.isConnected = connected
-            self.statusMenuItem.title = connected ? tr("status.connected") : tr("status.disconnected")
-            self.statusItem.button?.appearsDisabled = !connected
             self.remotePanelController?.updateConnectionStatus(connected)
         }
     }
@@ -443,7 +383,6 @@ class MenuBarManager {
         }
         // Side-table setters (shortcut / text / app) store their data first and then land here.
         onConfigurationChanged?("mapping changed: \(target.storageKey)")
-        rebuildMenu()
     }
 
     /// The actions offered for one input. Every input gets the full list; the data-backed
@@ -521,7 +460,6 @@ class MenuBarManager {
         saveTextActions()
         saveAppActions()
         onConfigurationChanged?("mappings reset to defaults")
-        rebuildMenu()
     }
 
     func getMapping(for button: String) -> RemoteAction {
@@ -548,7 +486,7 @@ class MenuBarManager {
             shortcut: shortcut, text: text, appBundleID: appActions[storageKey], dpadStep: dpadStep))
     }
 
-    @objc private func quitApp() {
+    private func quitApp() {
         NSStatusBar.system.removeStatusItem(statusItem)
         NSApp.terminate(nil)
     }

@@ -83,6 +83,8 @@ class TouchHandler {
 
     /// Fired mid-gesture when a multi-finger pinch-in is detected. Called on main.
     var onPinch: (() -> Void)?
+    /// Any valid touch output (move, scroll, tap, pinch); the onboarding check. Called on main.
+    var onTouchActivity: (() -> Void)?
     /// Returns whether tap-to-click is currently enabled; nil defaults to enabled. Called on main.
     var isTapEnabled: (() -> Bool)?
     private let reconnectInterval: TimeInterval = 2.0
@@ -261,6 +263,7 @@ class TouchHandler {
     // MARK: - Output (main thread)
 
     private func perform(_ output: TouchOutput) {
+        onTouchActivity?()
         switch output {
         case let .moveCursor(dx, dy):
             cursorController.moveCursor(deltaX: CGFloat(dx), deltaY: CGFloat(dy))

@@ -30,6 +30,10 @@ class RemoteInputHandler {
     /// Interfaces with input callbacks registered, and the physical remote each belongs to.
     private var attachedDevices: [UInt64: DeviceID] = [:]
 
+    /// Called with the button's storage key for every press the pipeline accepts (after the
+    /// connect filter); the onboarding "buttons readable" check.
+    var onButtonAccepted: ((String) -> Void)?
+
     /// Called on any button activity; use to trigger trackpad re-scan after remote wake.
     var onButtonActivity: (() -> Void)?
 
@@ -168,7 +172,10 @@ class RemoteInputHandler {
         let source = InputSource.hid(interface: interface, usagePage: usagePage, usage: usage)
         let disposition = pipeline.handleHID(source: source, button: buttonName,
                                              phase: intValue == 1 ? .down : .up, device: device)
-        if disposition == .logicalDown { lifecycle?.noteActivity(device) }
+        if disposition == .logicalDown {
+            lifecycle?.noteActivity(device)
+            onButtonAccepted?(buttonName)
+        }
 
         // Volume keys on the Siri Remote also travel over BT AVRCP absolute-volume, which
         // coreaudiod honors below cghidEventTap. The revert guard stays armed while the key is
