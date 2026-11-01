@@ -89,8 +89,27 @@ final class AppStatus {
 
     /// A valid touch from the remote that owns this trackpad (nil: none known; ignored).
     func touchActivity(device: DeviceID?) {
-        guard let device = device, checks.touch(device: device) else { return }
-        changed()
+        guard let device = device else { return }
+        // Touches arrive every frame: note the activity at most once a second.
+        let first = checks.touch(device: device)
+        if first || now - (lastTouch[device] ?? -.infinity) >= 1 {
+            lastTouch[device] = now
+            changed()
+        }
+    }
+
+    /// When each remote's touch surface was last used (throttled to 1 s).
+    private(set) var lastTouch: [DeviceID: TimeInterval] = [:]
+
+    /// The connected remotes for the onboarding window's device list (3b), with their last
+    /// press, touch or connection as "activity".
+    var onboardingRemotes: [OnboardingRemote] {
+        // In the order first seen (connection order): the window keeps rows where they appeared.
+        let rank = Dictionary(seenOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        return roster.rows.filter(\.isConnected).sorted { (rank[$0.id] ?? .max) < (rank[$1.id] ?? .max) }.map { entry in
+            OnboardingRemote(id: entry.id, model: entry.model, battery: entry.battery,
+                             activity: max(entry.lastUsed, lastPress[entry.id] ?? 0, lastTouch[entry.id] ?? 0))
+        }
     }
 
     /// The remote check of the onboarding window: the most recently used connected remote, with

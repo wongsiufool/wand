@@ -363,3 +363,23 @@
 "alias.ctrlC" = "中断, 停止, interrupt, stop";
 "alias.shiftTab" = "模式, mode";
 "alias.tab" = "补全, complete";
+
+/* 多台遥控器引导（3b，设计稿 v22 ⑫ OnboardingMulti） */
+"onboarding.multi.hint" = "%d remotes connected. Press a button on one to show its checks, or click a row.";
+"onboarding.multi.progress" = "%1$d of %2$d checked";
+"onboarding.remote.ready" = "Ready";
+"onboarding.remote.missing" = "Still to check: %@";
+"onboarding.remote.missing.keys" = "buttons";
+"onboarding.remote.missing.touch" = "touch surface";
+"onboarding.remote.missing.separator" = ", ";
+"onboarding.step.pressThisRemote" = "Press any button on this remote…";
+"onboarding.step.swipeThisRemote" = "Swipe on this remote’s touch surface…";
+"onboarding.step.swipeTakesCursor" = "Swipe on this remote’s touch surface; the pointer will follow it…";
+"onboarding.multi.a11y.list" = "Connected remotes";
+"onboarding.multi.a11y.expanded" = "expanded";
+"onboarding.multi.a11y.collapsed" = "collapsed";
+"remote.family" = "Siri Remote";
+"remote.gen.a1513" = "1st gen";
+"remote.gen.a2540" = "2nd gen";
+"remote.gen.a2854" = "3rd gen";
+"remote.gen.unknown" = "Unknown model";
