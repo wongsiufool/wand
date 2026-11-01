@@ -423,7 +423,7 @@
 "profile.add.choose" = "Add Profile";
 "profile.inherited" = "Inherited";
 "profile.inheritedGlobal" = "Inherited from Global";
-"profile.overridden" = "Overridden in “%1$@” · Global: %2$@";
+"profile.overridden" = "Overridden · Global: %@";
 "profile.revert" = "Revert";
 "profile.revert.a11y" = "Revert %@ to Global";
 "profile.overrideLink.single" = "Override Click in “%@”…";
@@ -449,6 +449,7 @@
 "settings.volume.mapped.detail" = "Volume + / − run their mappings; the Mac’s volume stays as it is.";
 "settings.volume.system" = "Control Mac Volume";
 "settings.volume.system.detail" = "Volume + / − change the system volume; their mappings in every profile are paused.";
-"panel.volume.system" = "System Volume";
-"inspector.volume.locked" = "Volume + / − currently control the Mac’s volume (General → Remote Volume Buttons). Their mappings in every profile are paused but kept.";
-"inspector.volume.useMappings" = "Use Mappings Again";
+"volume.locked.chip" = "System Volume";
+"volume.locked.title" = "Volume + / − Are Controlling the Mac’s Volume";
+"volume.locked.body" = "This is a General setting and applies to every profile. The mappings in each profile are kept and come back when you switch back.";
+"volume.locked.revert" = "Use Mappings Again";

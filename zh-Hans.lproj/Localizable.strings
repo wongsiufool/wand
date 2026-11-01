@@ -423,7 +423,7 @@
 "profile.add.choose" = "添加配置";
 "profile.inherited" = "继承";
 "profile.inheritedGlobal" = "继承全局";
-"profile.overridden" = "已在「%1$@」中覆盖 · 全局：%2$@";
+"profile.overridden" = "已覆盖 · 全局：%@";
 "profile.revert" = "还原";
 "profile.revert.a11y" = "还原%@为全局";
 "profile.overrideLink.single" = "在「%@」中覆盖单击…";
@@ -449,6 +449,7 @@
 "settings.volume.mapped.detail" = "音量 + / − 按「按键映射」里的设置执行，Mac 音量保持不变。";
 "settings.volume.system" = "调节 Mac 音量";
 "settings.volume.system.detail" = "音量 + / − 直接改系统音量，它们在各配置里的映射暂不生效。";
-"panel.volume.system" = "系统音量";
-"inspector.volume.locked" = "音量 + / − 现在直接调节 Mac 音量（通用 → 遥控器音量键），它们在各配置里的映射暂不生效，但会保留。";
-"inspector.volume.useMappings" = "改回执行映射";
+"volume.locked.chip" = "系统音量";
+"volume.locked.title" = "音量 + / − 正在调节 Mac 音量";
+"volume.locked.body" = "这是「通用」里的设置，对所有配置生效。各配置里的映射会保留，改回后恢复。";
+"volume.locked.revert" = "改回执行映射";
