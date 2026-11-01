@@ -12,7 +12,9 @@ import WandCore
 /// Runs mapped actions (ARCH-05 / ARCH-01 execution part). `ActionPlanner` (WandCore) expands
 /// an action into events; this class posts them as CGEvents on one serial queue, so the main
 /// thread never sleeps between a key's down and up, each action's events stay together and in
-/// order, and consecutive actions arrive in the order they were requested.
+/// order, and consecutive actions arrive in the order they were requested. Opening an app is a
+/// step of the same order (`ActionStepQueue`, CX-08): it runs on the main thread once earlier
+/// events are posted, and later events wait until the app is open and frontmost (or a timeout).
 ///
 /// Called on the main thread (the keyboard-layout lookup uses TIS, which is main-thread only).
 final class ActionExecutor {
@@ -25,11 +27,22 @@ final class ActionExecutor {
         var dpadStep: CGFloat
     }
 
-    /// Every synthetic event Wand posts goes through this queue, in submission order.
+    /// Every synthetic event Wand posts is posted on this queue.
     private let queue = DispatchQueue(label: "com.wand.actions", qos: .userInteractive)
+    /// The order every action step takes effect in (events on `queue`, app opening on main).
+    private let steps: ActionStepQueue
     private let keyboardLayout = KeyboardLayoutResolver()
     /// Clicks and cursor nudges go through the cursor controller (click count, cursor cache).
     weak var cursorController: CursorController?
+
+    init() {
+        let queue = self.queue
+        steps = ActionStepQueue(
+            runWorker: { queue.async(execute: $0) },
+            runMain: { DispatchQueue.main.async(execute: $0) },
+            scheduleOnMain: { delay, action in DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: action) })
+        steps.onTimeout = { rmDebug("⚠️ action step \($0) did not finish in time; continuing") }
+    }
 
     func execute(_ action: RemoteAction, context: Context) {
         let command = ActionPlanner.command(for: action, resolver: keyboardLayout.resolver,
@@ -57,17 +70,24 @@ final class ActionExecutor {
     /// (Quartz coordinates), or to the current cursor location when nil.
     func post(_ events: [ActionEvent], at position: CGPoint? = nil) {
         guard !events.isEmpty else { return }
-        queue.async { Self.postNow(events, at: position) }
+        steps.submit(.work { Self.postNow(events, at: position) })
     }
 
-    /// Post events built by the caller (cursor moves, scrolls) in the same order as actions.
+    /// Post events built by the caller (cursor moves, scrolls) on the event queue. They do not
+    /// wait for an app that is still opening — the cursor must not freeze during a launch —
+    /// and they target nothing, so the order relative to an app switch does not matter.
     func post(prepared events: [CGEvent]) {
         queue.async { events.forEach { $0.post(tap: .cghidEventTap) } }
     }
 
-    /// Block until everything queued so far has been posted (quit: release a drag first).
-    func drain() {
-        queue.sync {}
+    /// Main thread: wait until everything submitted so far has taken effect (quit: release a
+    /// drag first). Runs the main run loop meanwhile, so a pending app-opening step can finish;
+    /// gives up after `timeout`.
+    func drain(timeout: TimeInterval = 2) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !steps.isIdle && Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
     }
 
     private static func postNow(_ events: [ActionEvent], at position: CGPoint?) {
@@ -110,17 +130,43 @@ final class ActionExecutor {
         }
     }
 
-    /// Launch the app bound to this input, or bring it to the front if it's already running.
+    /// Launch the app bound to this input, or bring it to the front if it's already running —
+    /// as a step of the action order: the next step starts once the app is frontmost (checked,
+    /// not assumed), or after the step timeout.
     private func openApp(_ bundleID: String?) {
         guard let bundleID = bundleID else { return }
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
-            rmDebug("⚠️ Open App: nothing installed for bundle id \(bundleID)")
-            return
-        }
-        let config = NSWorkspace.OpenConfiguration()
-        config.activates = true
-        NSWorkspace.shared.openApplication(at: url, configuration: config) { _, error in
-            if let error = error { rmDebug("⚠️ Open App failed for \(bundleID): \(error.localizedDescription)") }
+        steps.submit(.main(label: "open \(bundleID)") { done in
+            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+                rmDebug("⚠️ Open App: nothing installed for bundle id \(bundleID)")
+                done()
+                return
+            }
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            NSWorkspace.shared.openApplication(at: url, configuration: config) { _, error in
+                DispatchQueue.main.async {
+                    if let error = error {
+                        rmDebug("⚠️ Open App failed for \(bundleID): \(error.localizedDescription)")
+                        done()
+                        return
+                    }
+                    Self.waitUntilFrontmost(bundleID, attempts: 20, then: done)
+                }
+            }
+        })
+    }
+
+    /// Poll (main thread, every 50 ms) until `bundleID` is the frontmost app; `then` either way.
+    private static func waitUntilFrontmost(_ bundleID: String, attempts: Int, then done: @escaping () -> Void) {
+        if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleID {
+            done()
+        } else if attempts <= 0 {
+            rmDebug("⚠️ Open App: \(bundleID) opened but is not frontmost; continuing")
+            done()
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                waitUntilFrontmost(bundleID, attempts: attempts - 1, then: done)
+            }
         }
     }
 }
