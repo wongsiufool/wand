@@ -2,48 +2,76 @@
 //  SystemVolume.swift
 //  Wand
 //
-//  CoreAudio volume read/write + a listener-based revert guard that reverses
-//  AVRCP-origin volume changes during a short window after a remote volume HID press.
+//  CoreAudio volume read/write + the thin CoreAudio adapter around WandCore's
+//  VolumeRevertStateMachine, which reverses AVRCP-origin volume changes caused by
+//  the remote's volume keys.
 //
 
 import AudioToolbox
 import CoreAudio
 import Foundation
+import WandCore
 
 enum SystemVolume {
-    static func get() -> Float? {
-        guard let deviceID = defaultOutputDeviceID() else { return nil }
-        var volume: Float = 0
-        var size = UInt32(MemoryLayout<Float>.size)
-        var addr = AudioObjectPropertyAddress(
+    static var volumeAddress: AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(
             mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
             mScope: kAudioDevicePropertyScopeOutput,
             mElement: kAudioObjectPropertyElementMain
         )
-        let status = AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &volume)
-        return status == noErr ? volume : nil
+    }
+
+    static var defaultOutputDeviceAddress: AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+    }
+
+    static func get() -> Float? {
+        defaultOutputDeviceID().flatMap(volume(of:))
     }
 
     static func set(_ volume: Float) {
         guard let deviceID = defaultOutputDeviceID() else { return }
+        setVolume(volume, of: deviceID)
+    }
+
+    static func volume(of deviceID: AudioObjectID) -> Float? {
+        var volume: Float = 0
+        var size = UInt32(MemoryLayout<Float>.size)
+        var addr = volumeAddress
+        let status = AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &volume)
+        return status == noErr ? volume : nil
+    }
+
+    /// Writes to `deviceID` specifically — never "whatever is the default now".
+    static func setVolume(_ volume: Float, of deviceID: AudioObjectID) {
         var v = max(0, min(1, volume))
         let size = UInt32(MemoryLayout<Float>.size)
+        var addr = volumeAddress
+        AudioObjectSetPropertyData(deviceID, &addr, 0, nil, size, &v)
+    }
+
+    /// `false` when the device has no mute control or it cannot be read.
+    static func isMuted(_ deviceID: AudioObjectID) -> Bool {
         var addr = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
+            mSelector: kAudioDevicePropertyMute,
             mScope: kAudioDevicePropertyScopeOutput,
             mElement: kAudioObjectPropertyElementMain
         )
-        AudioObjectSetPropertyData(deviceID, &addr, 0, nil, size, &v)
+        guard AudioObjectHasProperty(deviceID, &addr) else { return false }
+        var muted: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        let status = AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &muted)
+        return status == noErr && muted != 0
     }
 
     static func defaultOutputDeviceID() -> AudioObjectID? {
         var id = AudioObjectID(0)
         var size = UInt32(MemoryLayout<AudioObjectID>.size)
-        var addr = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
+        var addr = defaultOutputDeviceAddress
         let status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &id)
         return (status == noErr && id != 0) ? id : nil
     }
@@ -51,101 +79,122 @@ enum SystemVolume {
 
 /// Reverts AVRCP-origin volume changes caused by the Siri Remote's volume buttons.
 ///
-/// Design: a CoreAudio listener continuously tracks system volume. It maintains a
-/// `baselineVolume` that lags real volume by `settleDelay` — any observed change stays
-/// provisional for that interval. If a remote volume HID press (`armFromRemoteButton()`)
-/// arrives during the settle window, we retroactively revert to the pre-change baseline.
-/// During a 500ms guard window after a press, further changes are reverted immediately.
+/// All decisions live in `VolumeRevertStateMachine` (WandCore, unit-tested); this class only
+/// feeds it CoreAudio events and performs the writes it returns. Everything runs on main:
+/// CoreAudio listener blocks are scheduled on `DispatchQueue.main`, and the HID callers are on
+/// the main run loop.
 ///
-/// Why lagged baseline: BT AVRCP can beat the HID callback to main. A plain snapshot-on-
-/// press approach captures the post-change volume and has nothing to revert to. By holding
-/// changes provisional for ~150ms, the HID press still has time to claim the change.
-///
-/// Keyboard/other-origin volume changes (outside a guard window with no close HID press)
-/// pass through normally — after `settleDelay` they become the new baseline.
+/// NEW-08: the volume listener follows the default output device (a listener on the system
+/// object moves it), each callback reports which device fired, and writes target the device
+/// the state machine names — so a late callback from the old device cannot touch the new one.
 final class VolumeRevertGuard {
     static let shared = VolumeRevertGuard()
 
-    private var baselineVolume: Float?
-    private var guardUntil: Date = .distantPast
-    private let guardWindow: TimeInterval = 0.5
-    private let settleDelay: TimeInterval = 0.15
-    private var pendingSettle: DispatchWorkItem?
-    private var listenerInstalled = false
-    private var listenerDeviceID: AudioObjectID = 0
+    private let machine = VolumeRevertStateMachine(clock: SystemClock())
+    private var defaultDeviceListenerInstalled = false
+    private var listenedDeviceID: AudioObjectID?
+    private var volumeListener: AudioObjectPropertyListenerBlock?
 
-    /// Install the CoreAudio listener and capture the starting baseline at app launch,
+    /// Install the CoreAudio listeners and capture the starting baseline at app launch,
     /// so the first remote volume press has something to revert to.
     func prewarm() {
-        ensureListener()
-        if baselineVolume == nil {
-            baselineVolume = SystemVolume.get()
-        }
-        rmDebug("🔊 VolumeRevertGuard prewarm: listener=\(listenerInstalled) baseline=\(baselineVolume.map { String(format: "%.3f", $0) } ?? "nil")")
+        syncOutputDevice()
+        rmDebug("🔊 VolumeRevertGuard prewarm: device=\(listenedDeviceID.map(String.init) ?? "nil") baseline=\(format(machine.baseline))")
     }
 
-    /// Called on every volume HID press from the remote. Opens the guard window and, if a
-    /// volume change landed in the last `settleDelay` ms, reverts it retroactively — this
-    /// handles the common case where AVRCP beats HID to the main thread.
+    /// Compatibility entry point (no direction, no release signal): guards both directions for
+    /// 500ms after each press — the pre-NEW-10 behavior. Prefer `remoteButtonPressed(_:)` +
+    /// `remoteButtonReleased(_:)`.
     func armFromRemoteButton() {
-        // Defensive: covers the default output device appearing/changing after launch,
-        // when prewarm() found nothing to listen to.
-        ensureListener()
-        if baselineVolume == nil { baselineVolume = SystemVolume.get() }
-        guardUntil = Date().addingTimeInterval(guardWindow)
-        if pendingSettle != nil, let baselineValue = baselineVolume {
-            pendingSettle?.cancel()
-            pendingSettle = nil
-            SystemVolume.set(baselineValue)
-        }
+        press(nil, holdUntilRelease: false)
     }
 
-    private func ensureListener() {
-        guard !listenerInstalled, let id = SystemVolume.defaultOutputDeviceID() else { return }
-        listenerDeviceID = id
-        var addr = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
-            mScope: kAudioDevicePropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        let status = AudioObjectAddPropertyListenerBlock(id, &addr, DispatchQueue.main) { [weak self] _, _ in
-            self?.onVolumeChanged()
-        }
-        if status == noErr {
-            listenerInstalled = true
-        }
+    /// Remote volume key went down. The guard stays open while the key is held and for 500ms
+    /// after `remoteButtonReleased(_:)` (capped at 5s if the release never arrives), and only
+    /// reverts changes in this key's direction, so the user's opposite-direction keyboard /
+    /// menu-bar changes are kept (NEW-10).
+    func remoteButtonPressed(_ direction: VolumeDirection) {
+        press(direction, holdUntilRelease: true)
     }
 
-    private func onVolumeChanged() {
-        guard let current = SystemVolume.get() else {
-            rmDebug("🔊 listener fired but SystemVolume.get() returned nil")
-            return
-        }
-        let baselineStr = baselineVolume.map { String(format: "%.3f", $0) } ?? "nil"
-        let inWindow = Date() < guardUntil
-        rmDebug("🔊 listener: current=\(String(format: "%.3f", current)) baseline=\(baselineStr) inGuard=\(inWindow)")
+    /// Remote volume key went up. Must pair with `remoteButtonPressed(_:)`.
+    func remoteButtonReleased(_ direction: VolumeDirection) {
+        machine.buttonReleased(direction)
+    }
 
-        // Our own revert write echoes back as a listener callback; noop when it matches.
-        if let baseline = baselineVolume, abs(current - baseline) < 0.001 {
-            rmDebug("🔊 listener: match baseline, noop")
-            return
-        }
+    /// Drops any open guard (e.g. remote disconnected while a key was held).
+    func disarm() {
+        machine.disarm()
+    }
 
-        if inWindow, let baseline = baselineVolume {
-            rmDebug("🔊 listener: reverting \(String(format: "%.3f", current)) → \(String(format: "%.3f", baseline))")
-            SystemVolume.set(baseline)
+    private func press(_ direction: VolumeDirection?, holdUntilRelease: Bool) {
+        // Covers a device change whose notification we missed, and fills an unknown baseline.
+        syncOutputDevice()
+        apply(machine.buttonPressed(direction, holdUntilRelease: holdUntilRelease))
+    }
+
+    // MARK: - CoreAudio plumbing
+
+    private func syncOutputDevice() {
+        installDefaultDeviceListenerIfNeeded()
+        let id = SystemVolume.defaultOutputDeviceID()
+        if id != listenedDeviceID {
+            moveVolumeListener(to: id)
+        }
+        machine.observeOutputDevice(id, volume: id.flatMap(SystemVolume.volume(of:)))
+    }
+
+    private func installDefaultDeviceListenerIfNeeded() {
+        guard !defaultDeviceListenerInstalled else { return }
+        var addr = SystemVolume.defaultOutputDeviceAddress
+        let status = AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject), &addr, DispatchQueue.main
+        ) { [weak self] _, _ in
+            rmDebug("🔊 default output device changed")
+            self?.syncOutputDevice()
+        }
+        defaultDeviceListenerInstalled = (status == noErr)
+    }
+
+    private func moveVolumeListener(to id: AudioObjectID?) {
+        if let old = listenedDeviceID, let block = volumeListener {
+            var addr = SystemVolume.volumeAddress
+            AudioObjectRemovePropertyListenerBlock(old, &addr, DispatchQueue.main, block)
+        }
+        listenedDeviceID = nil
+        volumeListener = nil
+        guard let id = id else { return }
+
+        // The block captures its device: callbacks already queued for an old device still say so.
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.onVolumeChanged(device: id)
+        }
+        var addr = SystemVolume.volumeAddress
+        if AudioObjectAddPropertyListenerBlock(id, &addr, DispatchQueue.main, block) == noErr {
+            listenedDeviceID = id
+            volumeListener = block
+        }
+        // On failure listenedDeviceID stays nil, so the next sync retries.
+    }
+
+    private func onVolumeChanged(device: AudioObjectID) {
+        guard let current = SystemVolume.volume(of: device) else {
+            rmDebug("🔊 listener fired but volume(of: \(device)) returned nil")
             return
         }
-        // Outside guard: defer committing this as the new baseline. If a remote HID press
-        // arrives within settleDelay, it retroactively reverts instead.
-        let captured = current
-        pendingSettle?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            self?.baselineVolume = captured
-            self?.pendingSettle = nil
-            rmDebug("🔊 settle: baseline committed = \(String(format: "%.3f", captured))")
-        }
-        pendingSettle = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + settleDelay, execute: work)
+        let muted = SystemVolume.isMuted(device)
+        let command = machine.volumeChanged(device: device, volume: current, muted: muted)
+        rmDebug("🔊 listener: device=\(device) current=\(format(current)) muted=\(muted) baseline=\(format(machine.baseline)) → \(command.map { "revert \(format($0.volume))" } ?? "noop")")
+        apply(command)
+    }
+
+    private func apply(_ command: VolumeCommand?) {
+        guard let command = command else { return }
+        rmDebug("🔊 revert device=\(command.device) → \(format(command.volume))")
+        SystemVolume.setVolume(command.volume, of: AudioObjectID(command.device))
+    }
+
+    private func format(_ value: Float?) -> String {
+        value.map { String(format: "%.3f", $0) } ?? "nil"
     }
 }
