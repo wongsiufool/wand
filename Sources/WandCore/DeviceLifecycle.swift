@@ -17,11 +17,15 @@ public final class DeviceLifecycle {
     public let seizer: DeviceSeizeQueue
     private let pipeline: InputPipeline
     private var lastStatus: DeviceRegistry.Status?
+    private var lastDigitizerLocations: Set<UInt64> = []
 
     /// Seize-queue side effects for the App to perform (open off-main, attach, close).
     public var perform: ((DeviceSeizeQueue.Action) -> Void)?
     /// Connected count / primary model changed (menu bar status).
     public var onStatusChanged: ((DeviceRegistry.Status) -> Void)?
+    /// The digitizer LocationIDs of the connected remotes changed (BUG-02): a remote's touch
+    /// interface appeared or went away. The trackpad re-selects its MultitouchSupport device.
+    public var onRemoteDigitizersChanged: ((Set<UInt64>) -> Void)?
     /// A remote left; `releasedUps` are the presses its disconnect ended (volume guard cleanup).
     public var onDeviceDisconnected: ((DeviceID, _ releasedUps: [InputLogicalEvent]) -> Void)?
     public var onDebug: ((String) -> Void)? {
@@ -42,6 +46,7 @@ public final class DeviceLifecycle {
     /// The generation to stamp deferred deliveries with.
     public var generation: Int { registry.generation }
     public var status: DeviceRegistry.Status { registry.status }
+    public var remoteDigitizerLocationIDs: Set<UInt64> { registry.remoteDigitizerLocationIDs }
 
     /// The device an attached interface belongs to (for the pipeline's `device:` argument).
     public func device(ofInterface interface: UInt64) -> DeviceID? {
@@ -62,6 +67,7 @@ public final class DeviceLifecycle {
         apply(registry.stop())
         seizer.closeAll()
         publishStatus()
+        publishDigitizers()
     }
 
     /// Quit: release input state first (a drag's mouseUp), then stop and close everything.
@@ -109,6 +115,7 @@ public final class DeviceLifecycle {
             }
         }
         publishStatus()
+        publishDigitizers()
     }
 
     private func handle(_ action: DeviceSeizeQueue.Action) {
@@ -123,5 +130,12 @@ public final class DeviceLifecycle {
         guard status != lastStatus else { return }
         lastStatus = status
         onStatusChanged?(status)
+    }
+
+    private func publishDigitizers() {
+        let locations = registry.remoteDigitizerLocationIDs
+        guard locations != lastDigitizerLocations else { return }
+        lastDigitizerLocations = locations
+        onRemoteDigitizersChanged?(locations)
     }
 }

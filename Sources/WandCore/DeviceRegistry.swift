@@ -17,6 +17,8 @@ import Foundation
 /// - `stop()` disconnects every device.
 /// - The *primary* device (whose model the menu shows) is the connected one most recently
 ///   connected or pressed.
+/// - `remoteDigitizerLocationIDs` is the LocationID of every digitizer interface of a connected
+///   remote: the only MultitouchSupport devices the trackpad may follow (BUG-02).
 ///
 /// Single-threaded (the App drives it from the main thread).
 public final class DeviceRegistry {
@@ -63,6 +65,8 @@ public final class DeviceRegistry {
     public private(set) var isRunning = false
     private var devicesByID: [DeviceID: Device] = [:]
     private var deviceOfInterface: [UInt64: DeviceID] = [:]
+    /// Digitizer interface → its LocationID (BUG-02), for interfaces of connected devices.
+    private var digitizerLocationOfInterface: [UInt64: UInt64] = [:]
     private var recencyCounter = 0
 
     /// Diagnostic lines (grouping decisions, dropped stale deliveries).
@@ -80,6 +84,10 @@ public final class DeviceRegistry {
 
     public func device(_ id: DeviceID) -> Device? { devicesByID[id] }
     public func device(ofInterface interface: UInt64) -> DeviceID? { deviceOfInterface[interface] }
+
+    /// LocationIDs of the digitizer interfaces of every connected remote (BUG-02 / NEW-26):
+    /// MultitouchSupport reports the remote's touch surface with deviceID == this LocationID.
+    public var remoteDigitizerLocationIDs: Set<UInt64> { Set(digitizerLocationOfInterface.values) }
 
     public var status: Status {
         let primary = devicesByID.values.max { $0.recency < $1.recency }
@@ -105,6 +113,7 @@ public final class DeviceRegistry {
         let events = devices.map { Event.deviceDisconnected($0.id) }
         devicesByID.removeAll()
         deviceOfInterface.removeAll()
+        digitizerLocationOfInterface.removeAll()
         firstSeen.removeAll()
         return events
     }
@@ -122,6 +131,9 @@ public final class DeviceRegistry {
         let id = strategy.deviceID(for: info)
         onDebug?("NEW-01 group if=0x\(String(info.interfaceID, radix: 16, uppercase: true)) → \(id) (strategy \(strategy.name))")
         deviceOfInterface[info.interfaceID] = id
+        if let location = info.digitizerLocationID {
+            digitizerLocationOfInterface[info.interfaceID] = location
+        }
         if var device = devicesByID[id] {
             device.interfaces.append(info.interfaceID)
             devicesByID[id] = device
@@ -137,6 +149,7 @@ public final class DeviceRegistry {
     public func interfaceRemoved(_ interface: UInt64, generation: Int) -> [Event] {
         guard accept(generation, "remove if=0x\(String(interface, radix: 16, uppercase: true))") else { return [] }
         guard let id = deviceOfInterface.removeValue(forKey: interface), var device = devicesByID[id] else { return [] }
+        digitizerLocationOfInterface[interface] = nil
         device.interfaces.removeAll { $0 == interface }
         guard device.interfaces.isEmpty else {
             devicesByID[id] = device

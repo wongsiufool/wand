@@ -3,23 +3,33 @@ import WandCore
 
 /// Interface info for a simulated remote: `location` groups interfaces into one physical device.
 func remoteInterface(_ interface: UInt64, location: Int? = 0x1000, product: Int = 0x0314,
-                     serial: String? = nil, pdu: String? = nil) -> DeviceInterfaceInfo {
+                     serial: String? = nil, pdu: String? = nil,
+                     usagePage: Int? = nil, usage: Int? = nil) -> DeviceInterfaceInfo {
     DeviceInterfaceInfo(interfaceID: interface, vendorID: 0x4C, productID: product, productName: "Siri Remote",
-                        locationID: location, serialNumber: serial, physicalDeviceUniqueID: pdu)
+                        locationID: location, serialNumber: serial, physicalDeviceUniqueID: pdu,
+                        primaryUsagePage: usagePage, primaryUsage: usage)
 }
 
 let a2854PDU = "A7CBCEAB-522E-CAE6-4CD0-83995B3060C5"
 
 /// The 4 HID interfaces of one Siri Remote 3rd gen A2854 (product 0x314, Bluetooth LE) as the
 /// on-device probe reported them: each has its own LocationID, all share the
-/// PhysicalDeviceUniqueID and serial. Interface IDs are `firstInterface`…+3.
-func a2854Interfaces(firstInterface: UInt64 = 0x100) -> [DeviceInterfaceInfo] {
-    // Consumer 0x1, Digitizer, Consumer 0x4, Consumer 0x109 — in probe order.
-    [0xABCECBA9, 0xABCECBA8, 0xABCECBAC, 0xABCECBAE].enumerated().map { offset, location in
-        remoteInterface(firstInterface + UInt64(offset), location: location,
-                        serial: "58:0a:d4:a2:a6:47", pdu: a2854PDU)
+/// PhysicalDeviceUniqueID and serial. Interface IDs are `firstInterface`…+3. The digitizer
+/// interface (page 0x0D usage 0x01) is 0xABCECBA8 — the remote's MultitouchSupport deviceID.
+/// `pdu` / `locationOffset` simulate a second remote.
+func a2854Interfaces(firstInterface: UInt64 = 0x100, pdu: String = a2854PDU,
+                     locationOffset: Int = 0) -> [DeviceInterfaceInfo] {
+    // Consumer 0x1, Digitizer 0x1, Consumer 0x4, Consumer 0x109 — in probe order.
+    let usages = [(0x0C, 0x01), (0x0D, 0x01), (0x0C, 0x04), (0x0C, 0x109)]
+    return [0xABCECBA9, 0xABCECBA8, 0xABCECBAC, 0xABCECBAE].enumerated().map { offset, location in
+        remoteInterface(firstInterface + UInt64(offset), location: location + locationOffset,
+                        serial: "58:0a:d4:a2:a6:47", pdu: pdu,
+                        usagePage: usages[offset].0, usage: usages[offset].1)
     }
 }
+
+/// MultitouchSupport deviceID of the A2854 above (== its digitizer LocationID, on-device).
+let a2854MTDeviceID: UInt64 = 0xABCECBA8
 
 /// `DeviceLifecycle` + `InputPipeline` on the virtual clock / scheduler, with the App's IO side
 /// simulated: opens are recorded and complete only when the test says so (they run off the
@@ -41,6 +51,8 @@ final class DeviceHarness {
     private(set) var attachedInterfaces: Set<UInt64> = []
     private(set) var statuses: [DeviceRegistry.Status] = []
     private(set) var disconnects: [(DeviceID, [InputLogicalEvent])] = []
+    /// Every `onRemoteDigitizersChanged` delivery, in order.
+    private(set) var digitizerChanges: [Set<UInt64>] = []
 
     init(strategy: DeviceGroupingStrategy = .default, swallow: InputConnectSwallowPolicy = .disabled) {
         var config = InputPipeline.Configuration()
@@ -50,6 +62,7 @@ final class DeviceHarness {
         lifecycle.perform = { [unowned self] in self.apply($0) }
         lifecycle.onStatusChanged = { [unowned self] in self.statuses.append($0) }
         lifecycle.onDeviceDisconnected = { [unowned self] in self.disconnects.append(($0, $1)) }
+        lifecycle.onRemoteDigitizersChanged = { [unowned self] in self.digitizerChanges.append($0) }
         lifecycle.start()
     }
 

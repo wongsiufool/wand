@@ -34,9 +34,14 @@ public struct DeviceInterfaceInfo: Equatable {
     public var serialNumber: String?
     /// `kIOHIDPhysicalDeviceUniqueIDKey`.
     public var physicalDeviceUniqueID: String?
+    /// `kIOHIDPrimaryUsagePageKey` (0x0C consumer buttons, 0x0D digitizer).
+    public var primaryUsagePage: Int?
+    /// `kIOHIDPrimaryUsageKey`.
+    public var primaryUsage: Int?
 
     public init(interfaceID: UInt64, vendorID: Int, productID: Int, productName: String? = nil,
-                locationID: Int? = nil, serialNumber: String? = nil, physicalDeviceUniqueID: String? = nil) {
+                locationID: Int? = nil, serialNumber: String? = nil, physicalDeviceUniqueID: String? = nil,
+                primaryUsagePage: Int? = nil, primaryUsage: Int? = nil) {
         self.interfaceID = interfaceID
         self.vendorID = vendorID
         self.productID = productID
@@ -44,9 +49,22 @@ public struct DeviceInterfaceInfo: Equatable {
         self.locationID = locationID
         self.serialNumber = serialNumber
         self.physicalDeviceUniqueID = physicalDeviceUniqueID
+        self.primaryUsagePage = primaryUsagePage
+        self.primaryUsage = primaryUsage
     }
 
     public var model: AppleRemoteModel { AppleRemoteModel.identify(productID: productID) }
+
+    /// HID Digitizer usage page: the remote's touch surface interface.
+    public static let digitizerUsagePage = 0x0D
+
+    /// The interface's LocationID as the unsigned 64-bit value MultitouchSupport's deviceID is
+    /// compared with (BUG-02), when this is a digitizer interface with a nonzero location.
+    /// On-device (A2854, 2026-11-01): digitizer LocationID 0xABCECBA8 == MT deviceID 0xABCECBA8.
+    public var digitizerLocationID: UInt64? {
+        guard primaryUsagePage == Self.digitizerUsagePage, let location = locationID, location != 0 else { return nil }
+        return UInt64(UInt(bitPattern: location))
+    }
 }
 
 /// How HID interfaces are grouped into physical devices. The rule is a value that can be
