@@ -9,6 +9,8 @@
 #   BINARY=<file>          universal binary to bundle (default ./Wand)
 #   OUTPUT_DIR=<dir>       where Wand.app is created (default .)
 #   SIGN_IDENTITY=<id>     codesign identity (default "-", ad-hoc)
+#   SIGN_TIMESTAMP=none    real identity without a secure timestamp (devtest builds: not
+#                          notarized, so no timestamp needed and no network round trip)
 # Version comes from the VERSION file only (REL-02); CFBundleVersion is the commit count.
 
 set -euo pipefail
@@ -21,6 +23,7 @@ source scripts/version.sh
 BINARY="${BINARY:-$APP_NAME}"
 OUTPUT_DIR="${OUTPUT_DIR:-.}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+SIGN_TIMESTAMP="${SIGN_TIMESTAMP:-}"
 APP_BUNDLE="${OUTPUT_DIR}/${APP_NAME}.app"
 
 if [ ! -f "$BINARY" ]; then
@@ -111,8 +114,9 @@ if [ "$SIGN_IDENTITY" = "-" ]; then
     codesign --force --options=runtime --entitlements "${APP_NAME}.entitlements" \
         --sign - "$STAGED_APP"
 else
+    if [ "$SIGN_TIMESTAMP" = "none" ]; then TIMESTAMP_FLAG="--timestamp=none"; else TIMESTAMP_FLAG="--timestamp"; fi
     codesign --force --options=runtime --entitlements "${APP_NAME}.entitlements" \
-        --timestamp --sign "$SIGN_IDENTITY" "$STAGED_APP"
+        "$TIMESTAMP_FLAG" --sign "$SIGN_IDENTITY" "$STAGED_APP"
 fi
 codesign --verify --strict --deep "$STAGED_APP"
 

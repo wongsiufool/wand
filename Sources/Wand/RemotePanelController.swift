@@ -811,13 +811,52 @@ final class RemoteCanvasView: NSView {
     fileprivate var onSelect: ((PanelSelection) -> Void)?
     fileprivate var selection: PanelSelection = .button("siri")
     var remoteModel: AppleRemoteModel = .unknown
+    /// Hit areas in design coordinates (see `fit`).
     private var hitAreas: [(NSRect, PanelSelection)] = []
+    /// Height the picture is laid out for: the remote body ends at y = 652 (+ its stroke). It
+    /// has always drawn past the canvas's own bottom edge (views do not clip), into the free
+    /// space above the window's bottom edge.
+    static let designHeight: CGFloat = 654
+    /// Space kept between the picture and the window's bottom edge.
+    static let bottomMargin: CGFloat = 12
+    /// The transform of the last draw: design coordinates → view.
+    private var fit = CanvasFit(viewWidth: 0, viewHeight: 0, designHeight: 0)
+
+    /// Height from the canvas's top to the window's bottom edge (less the margin): what the
+    /// picture may use. Without the banner it is ≥ `designHeight` (no scaling, as before);
+    /// the banner pushes the canvas down and the picture shrinks instead of being cut off.
+    private var availableHeight: CGFloat {
+        guard let container = superview else { return bounds.height }
+        let top = container.isFlipped ? frame.minY : container.bounds.height - frame.maxY
+        return container.bounds.height - top - Self.bottomMargin
+    }
 
     override var isFlipped: Bool { true }
+
+    /// The banner showing / hiding moves and resizes the canvas: redraw at the new scale right away.
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        needsDisplay = true
+    }
+
+    override func setFrameOrigin(_ newOrigin: NSPoint) {
+        super.setFrameOrigin(newOrigin)
+        needsDisplay = true
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         hitAreas.removeAll()
+        fit = CanvasFit(viewWidth: bounds.width, viewHeight: availableHeight, designHeight: Self.designHeight)
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        if fit.scale < 1 {
+            let transform = NSAffineTransform()
+            transform.translateX(by: fit.anchorX, yBy: 0)
+            transform.scale(by: fit.scale)
+            transform.translateX(by: -fit.anchorX, yBy: 0)
+            transform.concat()
+        }
         // Match the approved concept proportions: a broad, tall remote centered in
         // the left stage with generous space for horizontal mapping callouts.
         let remote = NSRect(x: bounds.midX - 125, y: 42, width: 250, height: 610)
@@ -895,7 +934,7 @@ final class RemoteCanvasView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
+        let point = fit.designPoint(convert(event.locationInWindow, from: nil))
         if let target = hitAreas.reversed().first(where: { $0.0.contains(point) })?.1 { onSelect?(target) }
     }
 
