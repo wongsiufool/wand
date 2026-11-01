@@ -100,7 +100,10 @@ final class OnboardingMultiRemoteTests: XCTestCase {
         XCTAssertEqual(checking.remote.status, .remotes(ready: false, checked: 0, total: 2))
         XCTAssertEqual(checking.remote.state, .wait)
         XCTAssertTrue(checking.remote.steps.isEmpty)
-        XCTAssertEqual(checking.footer, .requiredDoneTapPending, "All set waits for the Siri Remote row")
+        XCTAssertEqual(checking.footer, .remotesPending, "All set waits for the Siri Remote row, with no tap hint")
+        let buttons = OnboardingFooterButtons(mode: .welcome, footer: checking.footer)
+        XCTAssertTrue(buttons.showsLater)
+        XCTAssertTrue(buttons.primaryEnabled)
 
         let done = OnboardingMultiSummary(state: s, remotes: remotes, checks: { $0 == self.a ? .init(firstButton: "tv", touchSeen: true) : .init() },
                                           cursorDevice: a)

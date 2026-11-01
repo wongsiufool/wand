@@ -269,6 +269,7 @@ final class OnboardingContentView: NSView {
         switch checklist.footer {
         case .requiredMissing: footerText.stringValue = tr("onboarding.requiredHint")
         case .requiredDoneTapPending: footerText.stringValue = tr("onboarding.footer.tapPending")
+        case .remotesPending: footerText.stringValue = ""
         case .allDone: footerText.stringValue = tr("onboarding.allReady")
         }
     }

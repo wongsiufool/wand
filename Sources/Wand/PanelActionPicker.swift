@@ -149,10 +149,44 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
     private var midSeparator: NSView?
     private var categoryWidth: NSLayoutConstraint?
 
+    private var arrowMonitor: Any?
+
     override func viewDidAppear() {
         super.viewDidAppear()
         view.window?.makeFirstResponder(search)
         scrollToSelection()
+        // ↑↓ always move in the action list while the picker is open, whatever has focus and
+        // whatever flags the event carries (real arrow keys add .numericPad / .function;
+        // synthesized ones may not, and then the field editor never reports moveUp / moveDown).
+        if arrowMonitor == nil {
+            arrowMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self = self, event.window === self.view.window else { return event }
+                return self.handleArrow(event) ? nil : event
+            }
+        }
+    }
+
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        if let monitor = arrowMonitor { NSEvent.removeMonitor(monitor) }
+        arrowMonitor = nil
+    }
+
+    /// Down / up arrow (key codes 125 / 126) without ⌘⌥⌃: move the action highlight.
+    func handleArrow(_ event: NSEvent) -> Bool {
+        guard event.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return false }
+        switch event.keyCode {
+        case 125: moveSelection(by: 1); return true
+        case 126: moveSelection(by: -1); return true
+        default: return false
+        }
+    }
+
+    /// The highlighted action (for tests and the renderer harness).
+    var highlightedAction: RemoteAction? {
+        let row = actions.selectedRow
+        guard rows.indices.contains(row), case .action(let action) = rows[row] else { return nil }
+        return action
     }
 
     /// F2: scroll only once the list has its real height. Scrolling at load time (zero height)
@@ -226,7 +260,7 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
         view.window?.makeFirstResponder(search)
     }
 
-    private func selectCategory(_ row: Int) {
+    func selectCategory(_ row: Int) {
         let all = ActionCatalog.Category.allCases
         guard all.indices.contains(row), all[row] != category || isSearching else { return }
         search.stringValue = ""
@@ -298,6 +332,11 @@ final class ActionPickerController: NSViewController, NSSearchFieldDelegate, NST
         if tableView === categories { return 26 }
         if case .header = rows[row] { return 24 }
         return isSearching ? 40 : 38
+    }
+
+    /// P13: the current category (and the highlighted action) always show, focused or not.
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        PanelSelectionRowView()
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {

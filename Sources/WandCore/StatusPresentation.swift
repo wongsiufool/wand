@@ -292,6 +292,8 @@ public struct OnboardingChecklist: Equatable {
         case requiredMissing
         /// Both granted; the media-key tap is not running yet.
         case requiredDoneTapPending
+        /// Several remotes: permissions and tap fine, no remote checked yet (no hint).
+        case remotesPending
         case allDone
     }
 
@@ -356,7 +358,7 @@ public struct OnboardingChecklist: Equatable {
         let permissionsFooter: Footer = !(ax && im == .granted) ? .requiredMissing : (tap ? .allDone : .requiredDoneTapPending)
         // With several remotes "All set" also waits for the Siri Remote row (D, "已就绪判定").
         if permissionsFooter == .allDone, let multi = remotes, !multi.isReady {
-            footer = .requiredDoneTapPending
+            footer = .remotesPending
         } else {
             footer = permissionsFooter
         }

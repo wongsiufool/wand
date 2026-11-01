@@ -390,7 +390,19 @@ public enum PickerPlacement {
 
     public static let maximumHeight: CGFloat = 540
     public static let minimumHeight: CGFloat = 360
+    public static let width: CGFloat = 420
     static let margin: CGFloat = 12
+    static let sideMargin: CGFloat = 8
+
+    /// Design v25: NSPopover centers itself on the positioning rect, so a picker opening below
+    /// or above gets a 1 pt rect at this x (window-content coordinates): the button's middle,
+    /// moved left as far as needed to keep the popover 8 pt inside the content's right edge
+    /// (and its left edge), but never off the button — the arrow still points at it.
+    public static func arrowX(button: CGRect, contentWidth: CGFloat, popoverWidth: CGFloat = width) -> CGFloat {
+        let half = popoverWidth / 2 + sideMargin
+        let x = min(max(button.midX, half), contentWidth - half)
+        return min(max(x, button.minX + 1), button.maxX - 1)
+    }
 
     /// `button`: the action button's frame; `toolbarBottom`: the toolbar's lower edge;
     /// `contentHeight`: the window content's height.

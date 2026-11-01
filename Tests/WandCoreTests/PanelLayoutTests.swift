@@ -361,4 +361,21 @@ final class PanelRemoteRowTests: XCTestCase {
         let rows = PanelRemoteRow.rows(entries: r.rows, lastPress: [:], now: 1, cursorDevice: cursor, shown: nil)
         XCTAssertEqual(rows.filter(\.drivesCursor).map(\.model), [.a1513])
     }
+
+    /// v25: the popover stays 8 pt inside the window horizontally; the arrow stays on the button.
+    func testArrowXKeepsThePopoverInsideTheWindow() {
+        for inspector in [CGFloat(300), 280] {
+            let content: CGFloat = 1180
+            // The action button spans the inspector minus 20 (stack) + 12 (group box) each side.
+            let button = CGRect(x: content - inspector + 32, y: 156, width: inspector - 64, height: 32)
+            let x = PickerPlacement.arrowX(button: button, contentWidth: content)
+            XCTAssertEqual(x, content - 210 - 8, "inspector \(inspector)")
+            XCTAssertTrue(button.minX < x && x < button.maxX, "arrow on the button (inspector \(inspector))")
+            XCTAssertLessThanOrEqual(x + 210, content - 8)
+        }
+        // A button with room to spare keeps its middle.
+        let roomy = CGRect(x: 300, y: 100, width: 200, height: 32)
+        XCTAssertEqual(PickerPlacement.arrowX(button: roomy, contentWidth: 1180), roomy.midX)
+    }
 }
+

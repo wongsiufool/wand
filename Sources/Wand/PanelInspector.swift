@@ -209,17 +209,20 @@ final class PanelInspectorViewController: NSViewController {
         let name = tr(PanelKeyName.stringKey(for: key, outline: outline)) + " · " + tr(trigger == .single ? "trigger.single" : "trigger.double")
         // F4: below the button when 360 fit, else above, else left; never over the toolbar.
         let placement: PickerPlacement.Result
-        let anchorRect: NSRect
+        var anchorRect = anchor.bounds
         if let content = anchor.window?.contentView {
             let inContent = anchor.convert(anchor.bounds, to: content)
             let flipped = content.isFlipped ? inContent : NSRect(x: inContent.minX, y: content.bounds.height - inContent.maxY,
                                                                    width: inContent.width, height: inContent.height)
             let toolbarBottom = content.bounds.height - (anchor.window?.contentLayoutRect.height ?? content.bounds.height)
             placement = PickerPlacement.place(button: flipped, toolbarBottom: max(toolbarBottom, 0), contentHeight: content.bounds.height)
-            anchorRect = anchor.bounds
+            if placement.direction != .left {
+                // v25: a 1 pt rect, so the centered popover stays inside the window.
+                let x = PickerPlacement.arrowX(button: flipped, contentWidth: content.bounds.width)
+                anchorRect = NSRect(x: x - flipped.minX, y: 0, width: 1, height: anchor.bounds.height)
+            }
         } else {
             placement = PickerPlacement.Result(direction: .left, height: PickerPlacement.maximumHeight)
-            anchorRect = anchor.bounds
         }
         let picker = ActionPickerController(targetTitle: name, current: manager.mapping(for: target),
                                             height: max(placement.height, 200)) { [weak self] action in
