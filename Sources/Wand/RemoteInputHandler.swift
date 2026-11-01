@@ -177,14 +177,6 @@ class RemoteInputHandler {
             onButtonAccepted?(buttonName)
         }
 
-        // Volume keys on the Siri Remote also travel over BT AVRCP absolute-volume, which
-        // coreaudiod honors below cghidEventTap. The revert guard stays armed while the key is
-        // held (NEW-10) so the CoreAudio listener snaps the level back to the pre-press value.
-        if buttonName == "volumeUp" || buttonName == "volumeDown" {
-            let direction: VolumeDirection = buttonName == "volumeUp" ? .up : .down
-            if disposition == .logicalDown { VolumeRevertGuard.shared.remoteButtonPressed(direction) }
-            if disposition == .logicalUp { VolumeRevertGuard.shared.remoteButtonReleased(direction) }
-        }
     }
 }
 

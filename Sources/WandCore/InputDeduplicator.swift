@@ -97,6 +97,28 @@ public final class InputDeduplicator {
         }
     }
 
+    /// One HID interface of `device` went away while the device stays (CX-04): forget it as a
+    /// source of that device's presses. A press it was the only one still holding down ends
+    /// (cause `.disconnected`) — its up can never arrive now; a press another interface still
+    /// reports stays down.
+    public func removeInterface(_ interface: UInt64, device: DeviceID, at time: TimeInterval) -> [InputLogicalEvent] {
+        var ups: [InputLogicalEvent] = []
+        for key in states.keys.filter({ $0.device == device }).sorted(by: { $0.button < $1.button }) {
+            guard var s = states[key] else { continue }
+            let gone = s.downSources.filter { $0.interfaceID == interface }
+            guard !gone.isEmpty || s.pressSources.contains(where: { $0.interfaceID == interface }) else { continue }
+            s.downSources.subtract(gone)
+            s.pressSources = s.pressSources.filter { $0.interfaceID != interface }
+            if s.isDown && s.downSources.isEmpty {
+                s.isDown = false
+                s.lastUp = time
+                ups.append(InputLogicalEvent(button: key.button, phase: .up, time: time, cause: .disconnected, device: device))
+            }
+            states[key] = s
+        }
+        return ups
+    }
+
     /// Every remote gone: end every press in progress (cause `.disconnected`) and forget all
     /// state, so stale reports that still trickle in afterwards cannot open or close anything.
     public func releaseAll(at time: TimeInterval) -> [InputLogicalEvent] {

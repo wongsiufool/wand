@@ -83,6 +83,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let pipeline = InputPipeline(clock: SystemClock(), scheduler: InputMainQueueScheduler())
         pipeline.onProbe = { rmProbe($0) }
         pipeline.onDebug = { rmDebug($0) }
+        // Volume keys on the Siri Remote also travel over BT AVRCP absolute-volume, which
+        // coreaudiod honors below cghidEventTap. The revert guard stays armed while any remote
+        // holds the key (NEW-10, CX-03) so the CoreAudio listener snaps the level back.
+        pipeline.onVolumeKey = { direction, held in
+            if held {
+                VolumeRevertGuard.shared.remoteButtonPressed(direction)
+            } else {
+                VolumeRevertGuard.shared.remoteButtonReleased(direction)
+            }
+        }
         inputPipeline = pipeline
         // NEW-07: a single click parked for double-click resolution is dropped when the mapping
         // configuration or the frontmost app changes, never run against the new state.
@@ -106,10 +116,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             if let model = status.primaryModel { self?.menuBarManager.updateRemoteModel(model) }
             self?.menuBarManager.updateConnectionStatus(connected: status.isConnected)
         }
-        lifecycle.onDeviceDisconnected = { [weak lifecycle] _, ups in
-            // The synthesized ups don't reach the volume guard; release its held keys too.
-            let volumeReleased = ups.contains { $0.button == "volumeUp" || $0.button == "volumeDown" }
-            if volumeReleased || lifecycle?.status.isConnected != true {
+        lifecycle.onDeviceDisconnected = { [weak lifecycle] _, _ in
+            // A remote's held volume key is released through `onVolumeKey` (only when no other
+            // remote still holds it); with no remote left nothing can claim a pending change.
+            if lifecycle?.status.isConnected != true {
                 VolumeRevertGuard.shared.disarm()
             }
         }

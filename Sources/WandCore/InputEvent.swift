@@ -20,6 +20,12 @@ public enum InputSource: Hashable, CustomStringConvertible {
     /// The cghidEventTap media-key path. Carries no device identity — that is BUG-01.
     case mediaKeyTap
 
+    /// The HID interface this source is an element of (nil for the media-key tap).
+    public var interfaceID: UInt64? {
+        if case let .hid(interface, _, _) = self { return interface }
+        return nil
+    }
+
     public var description: String {
         switch self {
         case let .hid(interface, page, usage):

@@ -7,6 +7,7 @@ import Foundation
 ///     IOHIDManager add / remove ─▶ DeviceRegistry (grouping, generation barrier)
 ///         deviceConnected / interfaceAdded ─▶ DeviceSeizeQueue (staggered open) ─▶ attach
 ///         first attach of a device ─▶ pipeline.connectionStarted(device:)
+///         interfaceRemoved ─▶ pipeline.interfaceRemoved(_:device:) + close it
 ///         deviceDisconnected ─▶ pipeline.remoteDisconnected(device:) + close its interfaces
 ///
 /// `shutdown()` (quit) is synchronous end to end: when it returns, the mouse button of a drag
@@ -105,7 +106,9 @@ public final class DeviceLifecycle {
                 break
             case let .interfaceAdded(device, interface):
                 seizer.enqueue(interface: interface, device: device)
-            case let .interfaceRemoved(_, interface):
+            case let .interfaceRemoved(device, interface):
+                // Presses only this interface was holding end first (CX-04), then it closes.
+                pipeline.interfaceRemoved(interface, device: device)
                 seizer.interfaceRemoved(interface)
             case let .deviceDisconnected(device):
                 // Input state first (mouseUp of a drag), then close the interfaces.
