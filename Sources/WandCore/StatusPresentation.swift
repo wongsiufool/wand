@@ -259,8 +259,9 @@ public struct OnboardingChecklist: Equatable {
         /// Several remotes (3b): the expanded one's prompts.
         case pressThisRemote
         case swipeThisRemote
-        /// Swiping this remote hands it the pointer (11.2 item 13).
-        case swipeTakesCursor
+        /// Another remote's touch surface moves the pointer; this one's is not checked
+        /// (11.2 item 13: only one works at a time).
+        case noCursor
     }
 
     /// One sub-step line: state dot, key, value.

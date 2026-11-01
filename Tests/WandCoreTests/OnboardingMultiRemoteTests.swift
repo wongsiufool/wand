@@ -55,13 +55,13 @@ final class OnboardingMultiRemoteTests: XCTestCase {
             b: .init(firstButton: "menu", touchSeen: false),
         ]
         let summary = OnboardingMultiSummary(state: s, remotes: remotes, checks: { ledger[$0] ?? .init() }, cursorDevice: a)
-        XCTAssertEqual(summary.readyCount, 1)
-        XCTAssertTrue(summary.isReady, "one remote checked is enough")
-        XCTAssertEqual(summary.rows.map(\.missing), [[], [.touch]])
+        // B does not move the pointer: its touch surface is not part of its check.
+        XCTAssertEqual(summary.readyCount, 2)
+        XCTAssertTrue(summary.isReady)
+        XCTAssertEqual(summary.rows.map(\.missing), [[], []])
         XCTAssertEqual(summary.rows[0].drivesCursor, true)
         XCTAssertEqual(summary.rows[1].isExpanded, true)
-        // Expanded: buttons, touch (swipe takes the pointer: it is not the cursor remote), battery.
-        XCTAssertEqual(summary.rows[1].steps, [.init(.ok, .keyReceived("menu")), .init(.wait, .swipeTakesCursor),
+        XCTAssertEqual(summary.rows[1].steps, [.init(.ok, .keyReceived("menu")), .init(.todo, .noCursor),
                                                .init(.todo, .battery(.unavailable))])
         XCTAssertTrue(summary.rows[0].steps.isEmpty, "collapsed rows list no steps")
     }
@@ -136,4 +136,20 @@ final class OnboardingMultiRemoteTests: XCTestCase {
         XCTAssertEqual(c.remote.status, .checking)
         XCTAssertEqual(c.remote.steps.count, 4)
     }
+
+    /// 11.2 item 13 (decided): the remote not moving the pointer is ready on buttons alone;
+    /// the one moving it still needs its touch surface.
+    func testOnlyThePointerRemoteNeedsATouch() {
+        var s = OnboardingMultiState()
+        let remotes = [remote(a, at: 1), remote(b, at: 2)]
+        s.update(remotes)
+        let ledger: [DeviceID: OnboardingCheckLedger.Checks] = [a: .init(firstButton: "menu"), b: .init(firstButton: "tv")]
+        let summary = OnboardingMultiSummary(state: s, remotes: remotes, checks: { ledger[$0] ?? .init() }, cursorDevice: a)
+        XCTAssertEqual(summary.rows.map(\.isReady), [false, true])
+        XCTAssertEqual(summary.rows.map(\.missing), [[.touch], []])
+        XCTAssertEqual(summary.readyCount, 1)
+        // B (expanded, no pointer) shows the grey "not moving the pointer" step.
+        XCTAssertEqual(summary.rows[1].steps[1], .init(.todo, .noCursor))
+    }
 }
+

@@ -374,7 +374,7 @@
 "onboarding.remote.missing.separator" = "、";
 "onboarding.step.pressThisRemote" = "按一下这台的任意键…";
 "onboarding.step.swipeThisRemote" = "在这台的触控板上滑动一下…";
-"onboarding.step.swipeTakesCursor" = "在这台的触控板上滑动一下，光标会改由这台控制…";
+"onboarding.step.noCursor" = "不控制光标（同时只有一台能移动光标）";
 "onboarding.multi.a11y.list" = "已连接的遥控器";
 "onboarding.multi.a11y.expanded" = "已展开";
 "onboarding.multi.a11y.collapsed" = "已收起";

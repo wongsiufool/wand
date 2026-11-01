@@ -438,7 +438,7 @@ final class OnboardingRowView: NSView {
         case .touchReceived, .swipePrompt, .touchPending: return tr("onboarding.step.touch")
         case .battery, .batteryPending: return tr("onboarding.step.battery")
         case .pressThisRemote: return tr("onboarding.step.keys")
-        case .swipeThisRemote, .swipeTakesCursor: return tr("onboarding.step.touch")
+        case .swipeThisRemote, .noCursor: return tr("onboarding.step.touch")
         }
     }
 
@@ -459,7 +459,7 @@ final class OnboardingRowView: NSView {
             return battery == .unavailable ? tr("onboarding.value.batteryUnavailable") : battery.displayText
         case .pressThisRemote: return tr("onboarding.step.pressThisRemote")
         case .swipeThisRemote: return tr("onboarding.step.swipeThisRemote")
-        case .swipeTakesCursor: return tr("onboarding.step.swipeTakesCursor")
+        case .noCursor: return tr("onboarding.step.noCursor")
         }
     }
 
