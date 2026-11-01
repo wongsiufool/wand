@@ -179,4 +179,13 @@ public struct ShortcutLearnField: Equatable {
         phase = .hidden
         heldKeys = []
     }
+
+    /// The mapping of the selected input is now `action` (U2). A result ("Saved: ⌘K", or
+    /// "not saved, still ⌘K") only describes a learned shortcut in effect, so it disappears once
+    /// the mapping is anything else. A recording in progress is left alone; the learned
+    /// shortcut itself stays stored for when the user switches back.
+    public mutating func mappingChanged(to action: RemoteAction) {
+        guard !isRecording, phase != .hidden, action != .learnedShortcut else { return }
+        reset()
+    }
 }

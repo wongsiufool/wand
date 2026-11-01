@@ -89,6 +89,11 @@ public final class DeviceRegistry {
     /// MultitouchSupport reports the remote's touch surface with deviceID == this LocationID.
     public var remoteDigitizerLocationIDs: Set<UInt64> { Set(digitizerLocationOfInterface.values) }
 
+    /// The remote whose touch interface has this LocationID (the MultitouchSupport deviceID).
+    public func device(ofDigitizerLocation location: UInt64) -> DeviceID? {
+        digitizerLocationOfInterface.first { $0.value == location }.flatMap { deviceOfInterface[$0.key] }
+    }
+
     public var status: Status {
         let primary = devicesByID.values.max { $0.recency < $1.recency }
         return Status(connectedCount: devicesByID.count, primary: primary?.id, primaryModel: primary?.model)

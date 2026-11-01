@@ -333,4 +333,43 @@ final class ActionNewlineModeTests: XCTestCase {
         let e = events("a\nb", suffix: .enter, newline: .shiftReturn)
         XCTAssertEqual(Array(e.suffix(3)), ActionSequence.keyTap(ActionKeyCode.returnKey))
     }
+
+    // MARK: Learned lone modifiers (CX-07)
+
+    /// Every learned left / right Command, Shift, Option, Control replays as a modifier press
+    /// whose release clears the flags.
+    func testLearnedLoneModifiersReleaseTheirFlags() {
+        let modifiers: [(UInt16, ActionModifiers)] = [
+            (ActionKeyCode.command, .command), (ActionKeyCode.rightCommand, .command),
+            (ActionKeyCode.shift, .shift), (ActionKeyCode.rightShift, .shift),
+            (ActionKeyCode.option, .option), (ActionKeyCode.rightOption, .option),
+            (ActionKeyCode.control, .control), (ActionKeyCode.rightControl, .control),
+        ]
+        for (code, flag) in modifiers {
+            let command = ActionPlanner.command(for: .learnedShortcut, resolver: ActionKeyResolver.ansi,
+                                                shortcut: ActionShortcut(keyCode: code, modifiers: flag))
+            XCTAssertEqual(command, .events([.key(code: code, down: true, modifiers: flag),
+                                             .pause(ActionSequence.pressHold),
+                                             .key(code: code, down: false, modifiers: [])]), "key 0x\(String(code, radix: 16))")
+        }
+    }
+
+    /// Final flags after any learned shortcut are empty (a modifier recorded with others held too).
+    func testLearnedModifierWithOtherModifiersEndsWithNoFlags() {
+        let command = ActionPlanner.command(for: .learnedShortcut, resolver: ActionKeyResolver.ansi,
+                                            shortcut: ActionShortcut(keyCode: ActionKeyCode.rightShift, modifiers: [.command, .shift]))
+        guard case .events(let events) = command, case let .key(_, false, final)? = events.last else {
+            return XCTFail("\(command)")
+        }
+        XCTAssertEqual(final, [])
+        XCTAssertEqual(events.first, .key(code: ActionKeyCode.rightShift, down: true, modifiers: [.command, .shift]))
+    }
+
+    /// A learned ordinary key keeps its modifiers on both edges (the app reads them on keyDown).
+    func testLearnedOrdinaryKeyIsUnchanged() {
+        let command = ActionPlanner.command(for: .learnedShortcut, resolver: ActionKeyResolver.ansi,
+                                            shortcut: ActionShortcut(keyCode: 0x28, modifiers: .command))
+        XCTAssertEqual(command, .events(ActionSequence.keyTap(0x28, modifiers: .command)))
+    }
 }
+

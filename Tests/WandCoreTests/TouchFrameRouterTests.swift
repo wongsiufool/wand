@@ -48,7 +48,7 @@ final class TouchFrameRouterTests: XCTestCase {
     }
 
     private func makeRouter(main: DispatchQueue, log: TouchLockedLog<TouchOutput>) -> TouchFrameRouter {
-        TouchFrameRouter(queue: DispatchQueue(label: "test.touch"), onOutput: { output in
+        TouchFrameRouter(queue: DispatchQueue(label: "test.touch"), onOutput: { output, _ in
             main.async { log.append(output) }   // as the App does: async hop to main
         })
     }
@@ -179,7 +179,7 @@ final class TouchFrameRouterTests: XCTestCase {
     func testProbesFirstFrameAndResumeAfterSilence() {
         let probes = TouchLockedLog<String>()
         let router = TouchFrameRouter(queue: DispatchQueue(label: "test.touch"), resumeProbeGap: 30,
-                                      onOutput: { _ in }, onProbe: { probes.append($0) })
+                                      onOutput: { _, _ in }, onProbe: { probes.append($0) })
         let g = router.beginSession(now: 100)
         router.deliver(one(0.5, 100.4), generation: g)
         router.deliver(TouchFrame(contacts: [], time: 100.5), generation: g)
@@ -193,4 +193,60 @@ final class TouchFrameRouterTests: XCTestCase {
         XCTAssertTrue(lines[1].contains("frames resumed after 99.5s"))
         XCTAssertTrue(lines[2].contains("button pressed after 60.0s without touch frames (device running"))
     }
+
+    // MARK: Execution barrier (CX-09)
+
+    /// Main thread blocked: the old session produces a tap that sits in the main queue; the
+    /// device is stopped (and restarted) before main gets to it — the tap must not execute.
+    func testOutputQueuedBeforeStopIsNotExecuted() {
+        let main = DispatchQueue(label: "fake.main")
+        let executed = TouchLockedLog<TouchOutput>()
+        let produced = TouchLockedLog<TouchOutput>()
+        var routerRef: TouchFrameRouter?
+        let mainBlocked = DispatchSemaphore(value: 0)
+        main.async { mainBlocked.wait() }             // main is busy
+        let router = TouchFrameRouter(queue: DispatchQueue(label: "test.touch"), onOutput: { output, generation in
+            produced.append(output)
+            main.async {
+                // As TouchHandler.perform: check on the owner thread right before acting.
+                guard routerRef?.isCurrent(generation) == true else { return }
+                executed.append(output)
+            }
+        })
+        routerRef = router
+        // The owner thread is `main` here; run owner calls on it via sync once it is free,
+        // except these setup calls, made before main runs anything else of ours.
+        let old = router.beginSession(now: 0)
+        router.deliver(one(0.5, 0.00), generation: old)   // tap: down…
+        router.deliver(TouchFrame(contacts: [], time: 0.05), generation: old)   // …up
+        router.flush()                                   // the tap is now queued on main
+        router.endSession()                              // stop, while main is still blocked
+        let new = router.beginSession(now: 1)            // and restart
+        mainBlocked.signal()
+        main.sync {}
+        XCTAssertFalse(produced.all.isEmpty, "the old session did produce output")
+        XCTAssertTrue(executed.all.isEmpty, "stale output executed: \(executed.all)")
+        XCTAssertFalse(router.isCurrent(old))
+        XCTAssertTrue(router.isCurrent(new))
+    }
+
+    func testOutputOfTheCurrentSessionStillExecutes() {
+        let main = DispatchQueue(label: "fake.main")
+        let executed = TouchLockedLog<TouchOutput>()
+        var routerRef: TouchFrameRouter?
+        let router = TouchFrameRouter(queue: DispatchQueue(label: "test.touch"), onOutput: { output, generation in
+            main.async {
+                guard routerRef?.isCurrent(generation) == true else { return }
+                executed.append(output)
+            }
+        })
+        routerRef = router
+        let generation = router.beginSession(now: 0)
+        router.deliver(one(0.5, 0.00), generation: generation)
+        router.deliver(TouchFrame(contacts: [], time: 0.05), generation: generation)
+        router.flush()
+        main.sync {}
+        XCTAssertFalse(executed.all.isEmpty)
+    }
 }
+

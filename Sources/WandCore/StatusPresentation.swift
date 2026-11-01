@@ -176,6 +176,57 @@ public struct OnboardingRemoteProgress: Equatable {
     }
 }
 
+/// The onboarding window's "buttons readable" / "touch works" checks, per remote and per
+/// connection (CX-11): remote B never inherits what remote A passed, and a remote that
+/// disconnects and connects again is checked again.
+public struct OnboardingCheckLedger: Equatable {
+    public struct Checks: Equatable {
+        public var firstButton: String?
+        public var touchSeen = false
+
+        public init(firstButton: String? = nil, touchSeen: Bool = false) {
+            self.firstButton = firstButton
+            self.touchSeen = touchSeen
+        }
+    }
+
+    /// Checks of the connection in progress, by remote.
+    private var sessions: [DeviceID: Checks] = [:]
+
+    public init() {}
+
+    /// The remotes connected now: new ones start unchecked, gone ones are forgotten.
+    public mutating func sync(connected: Set<DeviceID>) {
+        sessions = sessions.filter { connected.contains($0.key) }
+        for id in connected where sessions[id] == nil { sessions[id] = Checks() }
+    }
+
+    /// This remote's connection ended (its next connection starts unchecked).
+    public mutating func disconnected(_ id: DeviceID) {
+        sessions[id] = nil
+    }
+
+    /// An accepted press on `id`; true when it is that connection's first.
+    public mutating func button(_ storageKey: String, device id: DeviceID) -> Bool {
+        guard var checks = sessions[id], checks.firstButton == nil else { return false }
+        checks.firstButton = storageKey
+        sessions[id] = checks
+        return true
+    }
+
+    /// A valid touch from `id`'s trackpad; true when it is that connection's first.
+    public mutating func touch(device id: DeviceID) -> Bool {
+        guard var checks = sessions[id], !checks.touchSeen else { return false }
+        checks.touchSeen = true
+        sessions[id] = checks
+        return true
+    }
+
+    public func checks(for id: DeviceID?) -> Checks {
+        id.flatMap { sessions[$0] } ?? Checks()
+    }
+}
+
 public struct OnboardingChecklist: Equatable {
     public enum Status: Equatable {
         /// `waitingForRemote`: no remote connected yet (design QA O10); `checking`: connected,
@@ -318,7 +369,7 @@ public struct OnboardingFooterButtons: Equatable {
     public let showsLater: Bool
     public let primary: Primary
     public let primaryEnabled: Bool
-    /// The "come back from Pairing & Setup…" sentence after the first-press note.
+    /// The "come back from Pairing & Setup…" note under the checklist.
     public let showsReturnHint: Bool
 
     public init(showsLater: Bool, primary: Primary, primaryEnabled: Bool, showsReturnHint: Bool) {

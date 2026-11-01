@@ -12,7 +12,7 @@
 "pairing.step1" = "Power off (or unplug) your Apple TV first. If it stays on nearby it grabs the remote back and pairing fails. Make sure the remote is charged.";
 "pairing.step2" = "Put the remote in pairing mode: hold it close to the Mac and press and hold Menu (1st gen · A1513/A1962) or Back ← (2nd/3rd gen · A2540/A2854) together with Volume Up (＋) for about 2–5 seconds.";
 "pairing.step3" = "On the Mac, open System Settings → Bluetooth (System Preferences → Bluetooth on older macOS). The remote does not appear as “Siri Remote” — look for a string of letters and numbers (a Bluetooth address or serial number), possibly under “Nearby Devices,” and scroll down. Click Connect next to it.";
-"pairing.step4" = "Back in Wand, the menu-bar status turns to “Connected ✓.” If buttons still don't respond, enable Wand in System Settings → Privacy & Security → Accessibility.";
+"pairing.step4" = "Back in Wand, the menu-bar status turns to “Connected ✓.” If buttons still don't respond, enable Wand under both Accessibility and Input Monitoring in System Settings → Privacy & Security (reading the remote's buttons needs Input Monitoring).";
 "pairing.tips" = "Tips: if it won't pair, charge the remote for 30+ minutes and keep it close to the Mac. For 2nd/3rd-gen remotes that won't enter pairing mode, first restart the remote — hold the TV/Control Center button + Volume Down (–) for about 5 seconds — then try again. Toggling Bluetooth off and on can also help.";
 "pairing.openBluetooth" = "Open Bluetooth Settings";
 "pairing.close" = "Close";
@@ -77,7 +77,6 @@
 "panel.help.button" = "The selected action runs when this key is pressed.";
 "panel.help.learning" = "Learning: press e.g. Command + K, Shift + Tab, or a single key.";
 "panel.learnButton" = "Learn Keyboard Shortcut…";
-"panel.learnButton.active" = "Press a key or combo… (Esc to cancel)";
 "panel.textButton" = "Type Text or Command…";
 "panel.appButton" = "Open App…";
 "panel.sensitivity" = "Mouse Sensitivity";
@@ -182,7 +181,6 @@
 "onboarding.value.touchReceived" = "Touch received";
 "onboarding.touchPrompt" = "Swipe on the remote’s touch surface…";
 "onboarding.value.batteryUnavailable" = "Unavailable (this remote doesn’t report battery)";
-"onboarding.firstKeyIgnored" = "Right after a remote connects, its first press within 2 seconds is ignored to avoid stray input. Just press again.";
 "onboarding.later" = "Not Now";
 "onboarding.start" = "Get Started";
 "onboarding.requiredHint" = "Accessibility and Input Monitoring are required";

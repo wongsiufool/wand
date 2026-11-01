@@ -155,7 +155,7 @@ final class DeviceLifecycleTests: XCTestCase {
 
     /// NEW-04 is armed per remote: a second remote connecting does not swallow the first's press.
     func testConnectFilterIsPerRemote() {
-        let h = connected(aInterfaces: [1], swallow: .default)
+        let h = connected(aInterfaces: [1], swallow: .enabled)
         press(h, "menu", ifaces: [1], at: 5)             // outside A's window: passes
         h.add(remoteInterface(11, location: 0xB))
         h.run(to: 6)                                     // B attached at ~5.2

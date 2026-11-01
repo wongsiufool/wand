@@ -15,7 +15,10 @@ import Foundation
 /// singles are dropped, not run. Held media events are handed back to the system.
 ///
 /// Several remotes (D3 / NFR-07): presses, double clicks and the NEW-04 connect filter are per
-/// `DeviceID`. `remoteDisconnected(device:)` applies the disconnect rule to that remote only;
+/// `DeviceID`. Shared outputs (the select drag, each volume key's revert guard) are held per
+/// `(DeviceID, button)` (`InputSharedHolds`): only the first press and the last release reach
+/// `onSelectDown/Up` and `onVolumeKey`. `interfaceRemoved(_:device:)` ends the presses that
+/// only the removed interface was holding (CX-04). `remoteDisconnected(device:)` applies the disconnect rule to that remote only;
 /// when it was the last one connected, the whole pipeline resets as for `remoteDisconnected()`.
 /// The single-remote API (`connectionStarted()`, `handleHID` without a device) uses
 /// `DeviceID.unspecified`.
@@ -42,6 +45,8 @@ public final class InputPipeline {
     public var onSelectDown: (() -> Void)?
     public var onSelectUp: (() -> Void)?
     public var onClickActiveChanged: ((Bool) -> Void)?
+    /// A remote volume key is now held by some remote (true) / by none any more (false).
+    public var onVolumeKey: ((VolumeDirection, Bool) -> Void)?
     /// A held media-key event (ticket from `handleMediaKey`) was resolved.
     public var onMediaResolved: ((Int, InputMediaKeyArbiter.Resolution) -> Void)?
     /// `🔬 probe` lines (hardware facts still to be confirmed) and ordinary debug lines.
@@ -58,6 +63,8 @@ public final class InputPipeline {
     private var connectFilters: [DeviceID: InputConnectFilter] = [:]
     /// Presses the connect filter swallowed; their release is swallowed too.
     private var swallowed: Set<DeviceButton> = []
+    /// Who holds the select drag and the volume keys.
+    private var holds = InputSharedHolds()
     /// Remotes between `connectionStarted(device:)` and `remoteDisconnected(device:)`.
     public private(set) var connectedDevices: Set<DeviceID> = []
 
@@ -112,6 +119,7 @@ public final class InputPipeline {
         arbiter.remoteDisconnected()
         connectFilters.removeAll()
         swallowed.removeAll()
+        holds.removeAll()
         connectedDevices.removeAll()
         return ups
     }
@@ -131,6 +139,15 @@ public final class InputPipeline {
         return ups
     }
 
+    /// One HID interface of a remote that is still connected went away: presses only it was
+    /// holding get their synthesized up (a mouse button held through it is released). Returns them.
+    @discardableResult
+    public func interfaceRemoved(_ interface: UInt64, device: DeviceID) -> [InputLogicalEvent] {
+        let ups = dedup.removeInterface(interface, device: device, at: clock.now)
+        for up in ups { deliver(up) }
+        return ups
+    }
+
     /// Mappings edited / reset, or the frontmost app changed: drop parked single clicks.
     public func configurationChanged(reason: String) {
         resolver.cancelAll(reason: reason)
@@ -138,11 +155,12 @@ public final class InputPipeline {
 
     // MARK: - Input
 
-    /// A raw HID button report. The disposition is returned for logging / side effects.
+    /// A raw HID button report. `time` is when it happened (the report's own timestamp on this
+    /// clock, CX-10); nil or later than now means now. The disposition is returned for logging.
     @discardableResult
     public func handleHID(source: InputSource, button: String, phase: InputPhase,
-                          device: DeviceID = .unspecified) -> InputDeduplicator.Disposition {
-        let now = clock.now
+                          device: DeviceID = .unspecified, time: TimeInterval? = nil) -> InputDeduplicator.Disposition {
+        let now = eventTime(time)
         let disposition = dedup.process(InputEvent(source: source, button: button, phase: phase, time: now, device: device))
         switch disposition {
         case .logicalDown:
@@ -158,9 +176,17 @@ public final class InputPipeline {
         return disposition
     }
 
-    /// A media-key event from the event tap (already mapped to a remote button name).
-    public func handleMediaKey(button: String, phase: InputPhase, isRepeat: Bool) -> InputMediaKeyArbiter.Verdict {
-        arbiter.handleMediaKey(button: button, phase: phase, isRepeat: isRepeat)
+    /// A media-key event from the event tap (already mapped to a remote button name); `time`
+    /// as for `handleHID`.
+    public func handleMediaKey(button: String, phase: InputPhase, isRepeat: Bool,
+                               time: TimeInterval? = nil) -> InputMediaKeyArbiter.Verdict {
+        arbiter.handleMediaKey(button: button, phase: phase, isRepeat: isRepeat, time: eventTime(time))
+    }
+
+    /// When an event happened: its own time, never later than now.
+    private func eventTime(_ time: TimeInterval?) -> TimeInterval {
+        let now = clock.now
+        return time.map { min($0, now) } ?? now
     }
 
     // MARK: - Logical events
@@ -184,8 +210,11 @@ public final class InputPipeline {
                 onProbe?(String(format: "NEW-04 first press after connect NOT swallowed (policy %@): %@ from %@ (%.0fms after connect)",
                                 configuration.connectSwallow.isEnabled ? "on" : "off", button, source?.description ?? "?", since * 1000))
             }
+            if let direction = Self.volumeDirection(button), holds.press(button, device: event.device) {
+                onVolumeKey?(direction, true)
+            }
             if button == Self.selectButton {
-                select.press()
+                if holds.press(button, device: event.device) { select.press() }
             } else {
                 let bindings = bindingLookup(button)
                 resolver.press(button: button, device: event.device,
@@ -193,10 +222,21 @@ public final class InputPipeline {
             }
         case .up:
             if swallowed.remove(key) != nil { return }
-            if button == Self.selectButton {
+            if let direction = Self.volumeDirection(button), holds.release(button, device: event.device) {
+                onVolumeKey?(direction, false)
+            }
+            if button == Self.selectButton, holds.release(button, device: event.device) {
                 select.release(immediate: event.cause == .disconnected)
             }
             // Other buttons act on press only; their release matters once FEAT-01 (hold) lands.
+        }
+    }
+
+    private static func volumeDirection(_ button: String) -> VolumeDirection? {
+        switch button {
+        case "volumeUp": return .up
+        case "volumeDown": return .down
+        default: return nil
         }
     }
 }

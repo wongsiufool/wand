@@ -69,8 +69,10 @@ func rmTrace(_ msg: @autoclosure () -> String) {
 
 /// Hardware probe line (BUG-02 / NEW-01 / NEW-04 / FEAT-07 investigation). Log-only: nothing
 /// reads these back. On by default until the on-device probe run is done; `probeLogging` set to
-/// false turns it off. Grep the log with: grep '🔬 probe' ~/Library/Logs/Wand/wand.log
+/// false turns it off. Lines written per input event (`LogPolicy.perEventProbePrefixes`) are
+/// trace lines instead: only with debug logging on (CX-15).
+/// Grep the log with: grep '🔬 probe' ~/Library/Logs/Wand/wand.log
 func rmProbe(_ msg: String) {
-    guard WandLog.isEnabled(.probe) else { return }
+    guard WandLog.isEnabled(LogPolicy.probeLevel(of: msg)) else { return }
     WandLog.write("🔬 probe \(msg)")
 }

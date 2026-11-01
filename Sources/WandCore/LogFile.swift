@@ -39,6 +39,20 @@ public enum LogPolicy {
         }
     }
 
+    /// Probe lines written once per input event (every media key, every mirrored report, the
+    /// field survey). They are trace lines: written only with debug logging on (CX-15). Device
+    /// summaries, connects, seize results and session starts stay probe lines.
+    public static let perEventProbePrefixes = ["BUG-01 media ", "BUG-01 tap ", "BUG-01 fields ",
+                                               "NEW-06 mirror ", "BUG-09 unknown "]
+
+    /// The level a probe line is written at.
+    public static func probeLevel(of message: String) -> LogLevel {
+        perEventProbePrefixes.contains { message.hasPrefix($0) } ? .trace : .probe
+    }
+
+    /// SEC-02: what an hour of default use may add to the log.
+    public static let hourlyByteBudget = 1024 * 1024
+
     /// Whether the live file must be rotated before appending `incoming` bytes. An empty file
     /// never rotates, so a single line larger than the limit is still written once.
     public static func shouldRotate(currentSize: Int64, incoming: Int, limit: Int64 = maxFileBytes) -> Bool {

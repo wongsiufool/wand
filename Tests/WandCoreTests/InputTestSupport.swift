@@ -67,6 +67,8 @@ final class InputHarness {
     /// Media resolutions, in order.
     private(set) var resolutions: [(ticket: Int, resolution: InputMediaKeyArbiter.Resolution)] = []
     private(set) var probes: [String] = []
+    /// Volume-guard output (`onVolumeKey`), as "up=held" / "up=released".
+    private(set) var volume: [String] = []
 
     init(configuration: InputPipeline.Configuration = InputPipeline.Configuration()) {
         let clock = self.clock
@@ -85,6 +87,7 @@ final class InputHarness {
         pipeline.onSelectDown = { [unowned self] in self.mouse.append("down") }
         pipeline.onSelectUp = { [unowned self] in self.mouse.append("up") }
         pipeline.onClickActiveChanged = { [unowned self] in self.mouse.append("active=\($0)") }
+        pipeline.onVolumeKey = { [unowned self] in self.volume.append("\($0)=\($1 ? "held" : "released")") }
         pipeline.onMediaResolved = { [unowned self] in self.resolutions.append(($0, $1)) }
         pipeline.onProbe = { [unowned self] in self.probes.append($0) }
     }

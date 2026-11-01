@@ -111,6 +111,12 @@ public enum ActionPlanner {
             if shortcut.keyCode == ActionKeyCode.function && shortcut.modifiers.subtracting(.function).isEmpty {
                 return .events(ActionSequence.functionTap())
             }
+            // A learned lone Command / Shift / Option / Control (left or right) is a modifier
+            // press: its release carries no flags, or the modifier stays down for the next
+            // event (CX-07) — the same sequence as the preset modifier actions.
+            if let flag = ActionKeyCode.modifierFlag(of: shortcut.keyCode) {
+                return .events(ActionSequence.modifierTap(shortcut.keyCode, modifier: shortcut.modifiers.union(flag)))
+            }
             return key(shortcut.keyCode, shortcut.modifiers)
         // 特殊功能
         case .customText:

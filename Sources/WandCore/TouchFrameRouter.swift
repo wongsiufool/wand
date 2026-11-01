@@ -10,6 +10,9 @@ import Foundation
 ///   from one owner thread (the main thread in the App). They only enqueue too.
 /// - The gesture engine and the generation bookkeeping are touched on `queue` only, and
 ///   `onOutput` / `onProbe` run there; the App hops outputs to the main thread asynchronously.
+/// - Execution barrier (CX-09): every output carries its session's generation, and the owner
+///   thread checks `isCurrent(_:)` right before acting on it. An output already queued for the
+///   main thread when the device is stopped or restarted is dropped there, not executed.
 ///
 /// Generations: every device start opens a session with a new generation, which the callback
 /// registered for that start carries. `endSession` closes it, so a callback that arrives after
@@ -17,13 +20,14 @@ import Foundation
 /// or completing a tap with stale state.
 public final class TouchFrameRouter {
     private let queue: DispatchQueue
-    private let onOutput: (TouchOutput) -> Void
+    private let onOutput: (TouchOutput, _ generation: Int) -> Void
     private let onProbe: (String) -> Void
     /// Probe threshold: a frame after this long without one is logged (BUG-05 remote sleep).
     private let resumeProbeGap: TimeInterval
 
     // Owner thread only.
     private var issuedGeneration = 0
+    private var currentGeneration: Int?
 
     // `queue` only.
     private let engine: TouchGestureEngine
@@ -36,7 +40,7 @@ public final class TouchFrameRouter {
     public init(configuration: TouchGestureConfiguration = TouchGestureConfiguration(),
                 queue: DispatchQueue,
                 resumeProbeGap: TimeInterval = 30,
-                onOutput: @escaping (TouchOutput) -> Void,
+                onOutput: @escaping (TouchOutput, _ generation: Int) -> Void,
                 onProbe: @escaping (String) -> Void = { _ in }) {
         self.queue = queue
         self.engine = TouchGestureEngine(configuration: configuration)
@@ -50,6 +54,7 @@ public final class TouchFrameRouter {
     public func beginSession(now: TimeInterval) -> Int {
         issuedGeneration += 1
         let generation = issuedGeneration
+        currentGeneration = generation
         queue.async { [self] in
             activeGeneration = generation
             engine.reset()
@@ -61,6 +66,7 @@ public final class TouchFrameRouter {
 
     /// Owner thread. The device was stopped: its session's frames are dropped from now on.
     public func endSession() {
+        currentGeneration = nil
         queue.async { [self] in
             if let generation = activeGeneration, droppedFrames > 0 {
                 onProbe("BUG-04 session \(generation) ended; \(droppedFrames) stale frame(s) dropped so far")
@@ -78,8 +84,14 @@ public final class TouchFrameRouter {
                 return
             }
             probeResume(frame, generation: generation)
-            for output in engine.process(frame) { onOutput(output) }
+            for output in engine.process(frame) { onOutput(output, generation) }
         }
+    }
+
+    /// Owner thread. Whether an output of `generation` may still take effect: its session is
+    /// the open one (not stopped, not replaced by a restart).
+    public func isCurrent(_ generation: Int) -> Bool {
+        generation == currentGeneration
     }
 
     /// Owner thread.

@@ -110,3 +110,79 @@ public struct PermissionMonitorLogic {
         return actions
     }
 }
+
+// MARK: - Event tap repair (CX-05)
+
+/// The media-key event tap as the repair logic sees it (App: `MediaKeyInterceptor`).
+public protocol EventTapPort: AnyObject {
+    /// A tap (Mach port + run-loop source) exists.
+    var exists: Bool { get }
+    /// The existing tap is enabled.
+    var isEnabled: Bool { get }
+    /// `CGEvent.tapEnable(true)` on the existing tap.
+    func enable()
+    /// Remove the run-loop source and invalidate the Mach port; afterwards `exists` is false.
+    func destroy()
+    /// Create a new tap; true when one was created.
+    func create() -> Bool
+}
+
+/// Bring the tap back. A tap that exists but is disabled is first re-enabled; if it stays
+/// disabled (permission revoked and re-granted leaves a dead port behind) it is destroyed and
+/// created again. No tap → create one.
+public enum EventTapRepair: Equatable {
+    case alreadyRunning
+    case reenabled
+    case rebuilt
+    case created
+    /// Still not running; `rebuildAttempted` says whether an old tap was thrown away first.
+    case failed(rebuildAttempted: Bool)
+
+    public var isRunning: Bool {
+        switch self {
+        case .alreadyRunning, .reenabled, .rebuilt, .created: return true
+        case .failed: return false
+        }
+    }
+
+    public static func run(_ tap: EventTapPort) -> EventTapRepair {
+        var rebuilding = false
+        if tap.exists {
+            if tap.isEnabled { return .alreadyRunning }
+            tap.enable()
+            if tap.isEnabled { return .reenabled }
+            tap.destroy()
+            rebuilding = true
+        }
+        guard tap.create(), tap.exists, tap.isEnabled else {
+            if tap.exists { tap.destroy() }      // never keep a dead tap around between retries
+            return .failed(rebuildAttempted: rebuilding)
+        }
+        return rebuilding ? .rebuilt : .created
+    }
+}
+
+// MARK: - HID open state (CX-06)
+
+/// Whether the HID manager that actually receives the remote's input is usable. The open result
+/// comes from that manager (never from a separate probe). Input Monitoring being denied stops
+/// its delivery while it still counts as "open", so a denial marks it unusable until detection
+/// is restarted.
+public struct HIDOpenTracker {
+    public private(set) var invalidatedByDenial = false
+
+    public init() {}
+
+    /// `managerOpen`: the detector's last open result (nil = not started).
+    public mutating func effective(managerOpen: Bool?, inputMonitoring: PermissionAccess) -> Bool? {
+        if inputMonitoring == .denied { invalidatedByDenial = true }
+        guard let open = managerOpen else { return invalidatedByDenial ? false : nil }
+        return open && !invalidatedByDenial
+    }
+
+    /// Detection was restarted; `opened` is the restarted manager's own open result.
+    public mutating func restarted(opened: Bool) -> Bool {
+        if opened { invalidatedByDenial = false }
+        return opened
+    }
+}

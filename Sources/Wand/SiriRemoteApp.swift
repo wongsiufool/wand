@@ -83,6 +83,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let pipeline = InputPipeline(clock: SystemClock(), scheduler: InputMainQueueScheduler())
         pipeline.onProbe = { rmProbe($0) }
         pipeline.onDebug = { rmDebug($0) }
+        // Volume keys on the Siri Remote also travel over BT AVRCP absolute-volume, which
+        // coreaudiod honors below cghidEventTap. The revert guard stays armed while any remote
+        // holds the key (NEW-10, CX-03) so the CoreAudio listener snaps the level back.
+        pipeline.onVolumeKey = { direction, held in
+            if held {
+                VolumeRevertGuard.shared.remoteButtonPressed(direction)
+            } else {
+                VolumeRevertGuard.shared.remoteButtonReleased(direction)
+            }
+        }
         inputPipeline = pipeline
         // NEW-07: a single click parked for double-click resolution is dropped when the mapping
         // configuration or the frontmost app changes, never run against the new state.
@@ -106,10 +116,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             if let model = status.primaryModel { self?.menuBarManager.updateRemoteModel(model) }
             self?.menuBarManager.updateConnectionStatus(connected: status.isConnected)
         }
-        lifecycle.onDeviceDisconnected = { [weak lifecycle] _, ups in
-            // The synthesized ups don't reach the volume guard; release its held keys too.
-            let volumeReleased = ups.contains { $0.button == "volumeUp" || $0.button == "volumeDown" }
-            if volumeReleased || lifecycle?.status.isConnected != true {
+        lifecycle.onDeviceDisconnected = { [weak lifecycle, weak appStatus] device, _ in
+            appStatus?.remoteDisconnected(device)
+            // A remote's held volume key is released through `onVolumeKey` (only when no other
+            // remote still holds it); with no remote left nothing can claim a pending change.
+            if lifecycle?.status.isConnected != true {
                 VolumeRevertGuard.shared.disarm()
             }
         }
@@ -134,7 +145,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         touchHandler?.onPinch = { [weak menuBarManager] in
             menuBarManager?.showRemotePanel()
         }
-        touchHandler?.onTouchActivity = { [weak appStatus] in appStatus?.touchActivity() }
+        touchHandler?.onTouchActivity = { [weak appStatus, weak lifecycle] location in
+            appStatus?.touchActivity(device: location.flatMap { lifecycle?.registry.device(ofDigitizerLocation: $0) })
+        }
         // Tap-to-click respects the panel toggle, read live on each tap.
         touchHandler?.isTapEnabled = { [weak menuBarManager] in
             menuBarManager?.tapToClickEnabled ?? true
@@ -147,7 +160,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         remoteInputHandler?.onButtonActivity = { [weak self] in
             self?.touchHandler?.tryReconnectTrackpad()
         }
-        remoteInputHandler?.onButtonAccepted = { [weak appStatus] in appStatus?.buttonAccepted($0) }
+        remoteInputHandler?.onButtonAccepted = { [weak appStatus] in appStatus?.buttonAccepted($0, device: $1) }
         
         // Start remote detection
         remoteDetector = RemoteDetector(lifecycle: lifecycle)
@@ -162,10 +175,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         
         // Start media key interceptor
         let interceptor = MediaKeyInterceptor()
-        interceptor.onMediaKey = { [weak pipeline] keyType, isDown, isRepeat in
+        interceptor.onMediaKey = { [weak pipeline] keyType, isDown, isRepeat, time in
             guard let pipeline = pipeline else { return .pass }
             return pipeline.handleMediaKey(button: Self.buttonName(for: keyType),
-                                           phase: isDown ? .down : .up, isRepeat: isRepeat)
+                                           phase: isDown ? .down : .up, isRepeat: isRepeat, time: time)
         }
         pipeline.onMediaResolved = { [weak interceptor] ticket, resolution in
             interceptor?.resolveHeld(ticket: ticket, reinject: resolution == .reinject)
@@ -175,9 +188,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         // BUG-10: permission / tap / HID status is sampled every 5 s and on wake; a tap or HID
         // manager that could not start is retried, so granting access needs no restart.
-        let monitor = PermissionMonitor(interceptor: interceptor) { [weak self] in
+        let monitor = PermissionMonitor(
+            interceptor: interceptor,
+            hidManagerOpen: { [weak self] in self?.remoteDetector?.isOpen }
+        ) { [weak self] in
             self?.remoteDetector?.stopDetection()
-            self?.remoteDetector?.startDetection()
+            return self?.remoteDetector?.startDetection() ?? false
         }
         monitor.onChange = { [weak appStatus] status in
             // Revoked while running: menu dot + one notification, no onboarding window.
@@ -262,8 +278,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 /// Suspends `com.apple.rcd` (Remote Control Daemon) for the user's GUI launchd domain while
 /// Wand is running. rcd is what reacts to Bluetooth AVRCP play signals by launching
 /// Music.app — a channel that bypasses HID seize and the cghidEventTap entirely. `bootout`
-/// only affects this login session. The decisions (record before bootout, restore a stale
-/// suspension at launch, leave a user-disabled rcd alone, several Wand instances, retries) are
+/// only affects this login session. The decisions (record on disk before bootout, confirmed
+/// restores, restore a stale suspension at launch, leave a user-disabled rcd alone, several
+/// Wand instances, retries, no suspension without a reliable state file) are
 /// `DeviceRCDController` (WandCore); this is its launchctl / state-file / process adapter.
 enum RCDControl {
     static func makeController() -> DeviceRCDController {
@@ -297,8 +314,15 @@ enum RCDControl {
         private let plistPath = "/System/Library/LaunchAgents/com.apple.rcd.plist"
         private var domain: String { "gui/\(getuid())" }
 
-        func isLoaded() -> Bool {
-            run(["print", "\(domain)/com.apple.rcd"], captureStderr: false).0 == 0
+        /// `print` exits 113 for "Could not find service"; anything else non-zero (bad domain,
+        /// launchctl not runnable, …) is a failed query, not evidence that rcd is off.
+        func loadState() -> DeviceRCDLoadState {
+            let (status, err) = run(["print", "\(domain)/com.apple.rcd"])
+            switch status {
+            case 0: return .loaded
+            case 113: return .notFound
+            default: return .queryFailed("exit=\(status) \(err)")
+            }
         }
 
         func suspend() -> Bool {
@@ -345,36 +369,61 @@ enum RCDControl {
             directory = base.appendingPathComponent("Wand", isDirectory: true)
         }
 
-        func update<T>(_ body: (inout DeviceRCDRecord?) -> T) -> T {
-            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                     attributes: [.posixPermissions: 0o700])
+        func withLock<T>(_ body: () throws -> T) throws -> T {
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])
+            } catch {
+                throw DeviceRCDStoreError.lock("create \(directory.path): \(error)")
+            }
             let fd = open(lockPath, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
-            if fd >= 0 {
-                flock(fd, LOCK_EX)
-            } else {
-                rmDebug("SEC-03 ⚠️ could not open \(lockPath) (errno \(errno)); updating rcd state unlocked")
+            guard fd >= 0 else { throw DeviceRCDStoreError.lock("open \(lockPath): errno \(errno)") }
+            defer { close(fd) }
+            var locked = flock(fd, LOCK_EX)
+            while locked != 0 && errno == EINTR { locked = flock(fd, LOCK_EX) }
+            guard locked == 0 else { throw DeviceRCDStoreError.lock("flock \(lockPath): errno \(errno)") }
+            defer { flock(fd, LOCK_UN) }
+            return try body()
+        }
+
+        func read() throws -> DeviceRCDRecord? {
+            guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
+            do {
+                return DeviceRCDRecord.decode(try Data(contentsOf: fileURL))
+            } catch {
+                throw DeviceRCDStoreError.read("\(fileURL.path): \(error)")
             }
-            defer {
-                if fd >= 0 {
-                    flock(fd, LOCK_UN)
-                    close(fd)
-                }
-            }
-            let before = (try? Data(contentsOf: fileURL)).map(DeviceRCDRecord.decode)
-            var record = before
-            let result = body(&record)
-            if record != before {
-                if let record = record {
-                    do {
-                        try record.encoded().write(to: fileURL, options: .atomic)
-                    } catch {
-                        rmDebug("SEC-03 ⚠️ could not write \(fileURL.path): \(error)")
+        }
+
+        /// Write a temporary file, fsync it, rename it over the record: on return the record
+        /// is complete on disk (a kill can never leave a half-written one).
+        func write(_ record: DeviceRCDRecord?) throws {
+            guard let record = record else {
+                do {
+                    if FileManager.default.fileExists(atPath: fileURL.path) {
+                        try FileManager.default.removeItem(at: fileURL)
                     }
-                } else {
-                    try? FileManager.default.removeItem(at: fileURL)
+                } catch {
+                    throw DeviceRCDStoreError.write("remove \(fileURL.path): \(error)")
                 }
+                return
             }
-            return result
+            let temp = directory.appendingPathComponent("rcd-suspension.json.tmp")
+            let data = record.encoded()
+            let fd = open(temp.path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0o600)
+            guard fd >= 0 else { throw DeviceRCDStoreError.write("open \(temp.path): errno \(errno)") }
+            let written = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+            let synced = fsync(fd) == 0
+            close(fd)
+            guard written == data.count, synced, !data.isEmpty else {
+                unlink(temp.path)
+                throw DeviceRCDStoreError.write("\(temp.path): wrote \(written)/\(data.count), fsync \(synced)")
+            }
+            guard rename(temp.path, fileURL.path) == 0 else {
+                let err = errno
+                unlink(temp.path)
+                throw DeviceRCDStoreError.write("rename to \(fileURL.path): errno \(err)")
+            }
         }
     }
 }

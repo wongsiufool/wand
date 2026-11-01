@@ -83,8 +83,9 @@ class TouchHandler {
 
     /// Fired mid-gesture when a multi-finger pinch-in is detected. Called on main.
     var onPinch: (() -> Void)?
-    /// Any valid touch output (move, scroll, tap, pinch); the onboarding check. Called on main.
-    var onTouchActivity: (() -> Void)?
+    /// Any valid touch output (move, scroll, tap, pinch), with the MultitouchSupport deviceID
+    /// (the remote's digitizer LocationID); the onboarding check. Called on main.
+    var onTouchActivity: ((UInt64?) -> Void)?
     /// Returns whether tap-to-click is currently enabled; nil defaults to enabled. Called on main.
     var isTapEnabled: (() -> Bool)?
     private let reconnectInterval: TimeInterval = 2.0
@@ -96,8 +97,8 @@ class TouchHandler {
         router = TouchFrameRouter(
             configuration: configuration,
             queue: DispatchQueue(label: "com.wand.app.touch", qos: .userInteractive),
-            onOutput: { [weak self] output in
-                DispatchQueue.main.async { self?.perform(output) }
+            onOutput: { [weak self] output, generation in
+                DispatchQueue.main.async { self?.perform(output, generation: generation) }
             },
             onProbe: { rmProbe($0) }
         )
@@ -262,8 +263,10 @@ class TouchHandler {
 
     // MARK: - Output (main thread)
 
-    private func perform(_ output: TouchOutput) {
-        onTouchActivity?()
+    private func perform(_ output: TouchOutput, generation: Int) {
+        // CX-09: queued before the device was stopped or restarted → never executed.
+        guard router.isCurrent(generation) else { return }
+        onTouchActivity?(deviceID)
         switch output {
         case let .moveCursor(dx, dy):
             cursorController.moveCursor(deltaX: CGFloat(dx), deltaY: CGFloat(dy))

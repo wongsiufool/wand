@@ -58,6 +58,18 @@ public enum ActionKeyCode {
     public static let rightArrow: UInt16 = 0x7C
     public static let downArrow: UInt16 = 0x7D
     public static let upArrow: UInt16 = 0x7E
+    /// The flag a modifier key sets (left and right alike); nil for other keys. Fn is not here:
+    /// it needs flagsChanged events (`ActionSequence.functionTap`).
+    public static func modifierFlag(of code: UInt16) -> ActionModifiers? {
+        switch code {
+        case command, rightCommand: return .command
+        case shift, rightShift: return .shift
+        case option, rightOption: return .option
+        case control, rightControl: return .control
+        default: return nil
+        }
+    }
+
     /// F1…F12 (not contiguous).
     public static let functionKeys: [UInt16] = [0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D, 0x67, 0x6F]
 
@@ -87,7 +99,8 @@ public enum ActionSequence {
          .key(code: code, down: false, modifiers: modifiers)]
     }
 
-    /// A modifier key pressed and released alone (e.g. Right Command for push-to-talk).
+    /// A modifier key pressed and released alone (e.g. Right Command for push-to-talk). The
+    /// release carries no flags, so nothing is left held.
     public static func modifierTap(_ code: UInt16, modifier: ActionModifiers) -> [ActionEvent] {
         [.key(code: code, down: true, modifiers: modifier), .pause(pressHold),
          .key(code: code, down: false, modifiers: [])]

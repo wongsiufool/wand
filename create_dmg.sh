@@ -11,6 +11,8 @@
 # Release gates (REL-01 / REL-02 / NEW-17 / NEW-18) — any failure exits non-zero, no DMG:
 #   - The version comes only from the VERSION file and must be MAJOR.MINOR.PATCH; a version
 #     tag on HEAD must match it.
+#   - Release only: the build number (commit count) must not be lower than any earlier release
+#     in dist/ or any version tag, nor reuse one for another commit; shallow clones fail.
 #   - A release needs a clean working tree, a Developer ID Application identity in the
 #     keychain and NOTARY_PROFILE. It never falls back to ad-hoc signing.
 #   - ALLOW_ADHOC=1 is the only way to get an ad-hoc build. It may come from a dirty tree, is
@@ -84,6 +86,9 @@ DMG_NAME="${ARTIFACT_BASE}.dmg"
 VOL_NAME="${APP_NAME} ${VERSION}"
 DIST_DIR="${DIST_DIR:-$SCRIPT_DIR/dist}"
 BUILD_NUMBER="$(wand_build_number "$SCRIPT_DIR")"
+if [ "$MODE" = "release" ]; then
+    wand_check_build_monotonic "$SCRIPT_DIR" "$BUILD_NUMBER" "$DIST_DIR"
+fi
 
 # Outputs of an earlier run with the same name are removed first, so a DMG in dist/ always
 # comes from a run that passed every gate.

@@ -17,10 +17,8 @@ final class AppStatus {
     /// Automatic event-tap retries since the tap last ran (shown in onboarding).
     private(set) var tapAttempts = 0
     private(set) var roster = RemoteRoster()
-    /// Storage key of the first accepted remote press this launch.
-    private(set) var firstButton: String?
-    /// Whether the trackpad produced a valid touch this launch.
-    private(set) var touchSeen = false
+    /// Button / touch checks per remote and connection (CX-11).
+    private(set) var checks = OnboardingCheckLedger()
 
     private let clock: MonotonicClock
     var now: TimeInterval { clock.now }
@@ -44,6 +42,13 @@ final class AppStatus {
     func remotesChanged(_ registry: DeviceRegistry) {
         let connected = registry.devices.map { (id: $0.id, model: $0.model) }
         roster.update(connected: connected, primary: registry.status.primary, now: now)
+        checks.sync(connected: Set(connected.map(\.id)))
+        changed()
+    }
+
+    /// A remote's connection ended: its checks start over when it connects again.
+    func remoteDisconnected(_ id: DeviceID) {
+        checks.disconnected(id)
         changed()
     }
 
@@ -53,22 +58,22 @@ final class AppStatus {
         changed()
     }
 
-    func buttonAccepted(_ storageKey: String) {
-        guard firstButton == nil else { return }
-        firstButton = storageKey
+    func buttonAccepted(_ storageKey: String, device: DeviceID) {
+        if checks.button(storageKey, device: device) { changed() }
+    }
+
+    /// A valid touch from the remote that owns this trackpad (nil: none known; ignored).
+    func touchActivity(device: DeviceID?) {
+        guard let device = device, checks.touch(device: device) else { return }
         changed()
     }
 
-    func touchActivity() {
-        guard !touchSeen else { return }
-        touchSeen = true
-        changed()
-    }
-
-    /// The remote check of the onboarding window: the most recently used connected remote.
+    /// The remote check of the onboarding window: the most recently used connected remote, with
+    /// that remote's own checks of its current connection.
     var onboardingProgress: OnboardingRemoteProgress {
         let current = roster.rows.first { $0.isConnected }
-        return OnboardingRemoteProgress(model: current?.model, firstButton: firstButton, touchSeen: touchSeen,
+        let own = checks.checks(for: current?.id)
+        return OnboardingRemoteProgress(model: current?.model, firstButton: own.firstButton, touchSeen: own.touchSeen,
                                         battery: current?.battery ?? .unavailable)
     }
 
