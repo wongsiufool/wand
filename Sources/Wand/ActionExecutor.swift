@@ -20,6 +20,7 @@ final class ActionExecutor {
     struct Context {
         var shortcut: ActionShortcut?
         var text: (String, ActionTextSuffix)?
+        var newline: TextNewlineMode = .return
         var appBundleID: String?
         var dpadStep: CGFloat
     }
@@ -32,7 +33,7 @@ final class ActionExecutor {
 
     func execute(_ action: RemoteAction, context: Context) {
         let command = ActionPlanner.command(for: action, resolver: keyboardLayout.resolver,
-                                            shortcut: context.shortcut, text: context.text)
+                                            shortcut: context.shortcut, text: context.text, newline: context.newline)
         switch command {
         case .none:
             break

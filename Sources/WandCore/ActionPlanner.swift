@@ -36,7 +36,8 @@ public enum ActionCommand: Equatable {
 public enum ActionPlanner {
     public static func command(for action: RemoteAction, resolver: ActionKeyResolver,
                                shortcut: ActionShortcut? = nil,
-                               text: (String, ActionTextSuffix)? = nil) -> ActionCommand {
+                               text: (String, ActionTextSuffix)? = nil,
+                               newline: TextNewlineMode = .return) -> ActionCommand {
         func key(_ code: UInt16, _ modifiers: ActionModifiers = []) -> ActionCommand {
             .events(ActionSequence.keyTap(code, modifiers: modifiers))
         }
@@ -115,7 +116,8 @@ public enum ActionPlanner {
         case .customText:
             guard let (string, suffix) = text else { return .none }
             let split = ActionTextChunker.split(suffix == .space ? string + " " : string)
-            let events = ActionSequence.text(split.segments, suffix: suffix == .enter ? ActionKeyCode.returnKey : nil)
+            let events = ActionSequence.text(split.segments, suffix: suffix == .enter ? ActionKeyCode.returnKey : nil,
+                                             newline: newline)
             return .text(events, droppedCharacters: split.droppedCharacters)
         case .openApp: return .openApp
         }

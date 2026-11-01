@@ -251,3 +251,54 @@ final class PermissionStatusTests: XCTestCase {
         XCTAssertEqual(logic.sample(status(im: .granted, hid: false)).filter { $0 == .retryHID }, [.retryHID])
     }
 }
+
+/// FEAT-11: newline mode of custom text (decision D4).
+final class TextNewlineModeTests: XCTestCase {
+    typealias Store = MappingConfigStore
+
+    func testEntriesWrittenBeforeFEAT11DecodeAsReturn() {
+        let store = MemoryStore([Store.schemaVersionKey: 1,
+                                 "textActions": json(["menu": ["text": "a\nb", "suffix": "none"]])])
+        let result = Store.load(from: store)
+        XCTAssertEqual(result.configuration.global.textActions["menu"], TextActionSpec(text: "a\nb", suffix: .none, newlineMode: .return))
+        XCTAssertEqual(result.problems, [])
+    }
+
+    func testUnknownModeFallsBackToReturnAndKeepsTheText() {
+        let store = MemoryStore([Store.schemaVersionKey: 1, "textActions": json([
+            "menu": ["text": "keep me", "suffix": "enter", "newlineMode": "ctrlReturn"],
+            "tv": ["text": "also kept", "suffix": "none", "newlineMode": 3],
+            "siri": ["text": "fine", "suffix": "none", "newlineMode": "shiftReturn"],
+        ])])
+        let result = Store.load(from: store)
+        let texts = result.configuration.global.textActions
+        XCTAssertEqual(texts["menu"], TextActionSpec(text: "keep me", suffix: .enter, newlineMode: .return))
+        XCTAssertEqual(texts["tv"]?.text, "also kept")
+        XCTAssertEqual(texts["tv"]?.newlineMode, .return)
+        XCTAssertEqual(texts["siri"]?.newlineMode, .shiftReturn)
+        XCTAssertEqual(Set(result.problems), [
+            "textActions[menu]: unknown newlineMode \"ctrlReturn\" → return",
+            "textActions[tv]: unknown newlineMode \"3\" → return",
+        ])
+    }
+
+    func testSaveAndReloadRoundTrips() {
+        let store = MemoryStore()
+        var layer = MappingLayer()
+        layer.buttonMappings["menu"] = .customText
+        layer.textActions = ["menu": TextActionSpec(text: "line 1\nline 2", suffix: .space, newlineMode: .shiftReturn)]
+        Store.save(MappingConfiguration(global: layer), to: store)
+        let object = try! JSONSerialization.jsonObject(with: store.values["textActions"] as! Data) as! [String: [String: Any]]
+        XCTAssertEqual(object["menu"]?["newlineMode"] as? String, "shiftReturn")
+        let reloaded = Store.load(from: store)
+        XCTAssertEqual(reloaded.configuration.global.textActions, layer.textActions)
+        XCTAssertEqual(reloaded.problems, [])
+    }
+
+    func testOlderReaderShapeStillDecodes() {
+        // What a pre-FEAT-11 Wand would decode: the extra key is ignored by synthesized Codable.
+        struct OldSpec: Decodable { let text: String; let suffix: String }
+        let data = try! JSONEncoder().encode(TextActionSpec(text: "x", suffix: .none, newlineMode: .shiftReturn))
+        XCTAssertEqual(try JSONDecoder().decode(OldSpec.self, from: data).text, "x")
+    }
+}

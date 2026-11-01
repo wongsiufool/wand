@@ -19,14 +19,34 @@ public struct LearnedShortcut: Codable, Equatable {
 
 public enum TextActionSuffix: String, Codable { case none, space, enter }
 
+/// How newlines inside custom text are typed (FEAT-11, decision D4). Shift+Return makes a line
+/// break instead of sending in chat apps where Return sends.
+public enum TextNewlineMode: String, Codable, CaseIterable {
+    case `return`
+    case shiftReturn
+}
+
 /// Custom text bound to an input. Stored as JSON; field names are the format.
 public struct TextActionSpec: Codable, Equatable {
     public let text: String
     public let suffix: TextActionSuffix
+    public let newlineMode: TextNewlineMode
 
-    public init(text: String, suffix: TextActionSuffix) {
+    public init(text: String, suffix: TextActionSuffix, newlineMode: TextNewlineMode = .return) {
         self.text = text
         self.suffix = suffix
+        self.newlineMode = newlineMode
+    }
+
+    private enum CodingKeys: String, CodingKey { case text, suffix, newlineMode }
+
+    /// `newlineMode` is optional: absent (written before FEAT-11) or unknown means `.return`, and
+    /// never costs the entry its text. `text` and `suffix` stay required.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        text = try container.decode(String.self, forKey: .text)
+        suffix = try container.decode(TextActionSuffix.self, forKey: .suffix)
+        newlineMode = (try? container.decodeIfPresent(TextNewlineMode.self, forKey: .newlineMode)) ?? .return
     }
 }
 
@@ -160,6 +180,7 @@ public enum MappingConfigStore {
                     return !value.isEmpty
                 }
         )
+        reportUnknownNewlineModes(store.object(forKey: Key.textActions), &problems)
         repairDanglingActions(&layer, &problems)
 
         // Also rewrite when resolution changed a table (migrated rawValues, backfilled defaults).
@@ -168,6 +189,19 @@ public enum MappingConfigStore {
             || (doubles.isEmpty ? false : encodeActions(layer.doubleClickMappings) != doubles)
         return LoadResult(configuration: MappingConfiguration(global: layer), storedSchemaVersion: storedVersion,
                           problems: problems, needsSave: needsSave)
+    }
+
+    /// TextActionSpec falls back to `.return` for an unknown `newlineMode` on its own; this only
+    /// reports it (the entry and its text are kept).
+    static func reportUnknownNewlineModes(_ raw: Any?, _ problems: inout [String]) {
+        guard let data = raw as? Data,
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+        for (key, entry) in object {
+            guard let entry = entry as? [String: Any], let mode = entry["newlineMode"] else { continue }
+            if (mode as? String).flatMap(TextNewlineMode.init(rawValue:)) == nil {
+                problems.append("\(Key.textActions)[\(key)]: unknown newlineMode \"\(mode)\" → return")
+            }
+        }
     }
 
     /// An input bound to a data-backed action whose data is missing would look configured and

@@ -483,7 +483,8 @@ class MenuBarManager {
             }
         }
         actionExecutor?.execute(action, context: ActionExecutor.Context(
-            shortcut: shortcut, text: text, appBundleID: appActions[storageKey], dpadStep: dpadStep))
+            shortcut: shortcut, text: text, newline: textActions[storageKey]?.newlineMode ?? .return,
+            appBundleID: appActions[storageKey], dpadStep: dpadStep))
     }
 
     private func quitApp() {

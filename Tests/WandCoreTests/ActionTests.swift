@@ -298,3 +298,39 @@ final class ActionClickCounterTests: XCTestCase {
         XCTAssertEqual(counter.press(.left, x: 0, y: 0, at: 4.9, interval: interval), 1)
     }
 }
+
+// MARK: - Newline mode (FEAT-11)
+
+final class ActionNewlineModeTests: XCTestCase {
+    private func events(_ text: String, suffix: ActionTextSuffix, newline: TextNewlineMode) -> [ActionEvent] {
+        guard case .text(let events, _) = ActionPlanner.command(for: .customText, resolver: .ansi,
+                                                                text: (text, suffix), newline: newline) else {
+            XCTFail("expected text"); return []
+        }
+        return events
+    }
+
+    func testReturnModeTypesPlainReturn() {
+        XCTAssertEqual(events("a\nb", suffix: .none, newline: .return),
+                       ActionSequence.text([.chunk(Array("a".utf16)), .newline, .chunk(Array("b".utf16))]))
+        XCTAssertTrue(events("a\nb", suffix: .none, newline: .return).contains(.key(code: ActionKeyCode.returnKey, down: true, modifiers: [])))
+    }
+
+    func testShiftReturnModePressesAndReleasesShiftAroundReturn() {
+        let e = events("a\nb", suffix: .none, newline: .shiftReturn)
+        let expectedNewline: [ActionEvent] = [
+            .key(code: ActionKeyCode.shift, down: true, modifiers: .shift),
+            .key(code: ActionKeyCode.returnKey, down: true, modifiers: .shift),
+            .pause(ActionSequence.pressHold),
+            .key(code: ActionKeyCode.returnKey, down: false, modifiers: .shift),
+            .key(code: ActionKeyCode.shift, down: false, modifiers: []),
+        ]
+        XCTAssertEqual(ActionSequence.shiftReturn(), expectedNewline)
+        XCTAssertEqual(e, ActionSequence.text([.chunk(Array("a".utf16))]) + expectedNewline + ActionSequence.text([.chunk(Array("b".utf16))]))
+    }
+
+    func testEnterSuffixIsNotAffectedByTheNewlineMode() {
+        let e = events("a\nb", suffix: .enter, newline: .shiftReturn)
+        XCTAssertEqual(Array(e.suffix(3)), ActionSequence.keyTap(ActionKeyCode.returnKey))
+    }
+}

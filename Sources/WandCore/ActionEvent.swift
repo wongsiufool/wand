@@ -104,16 +104,26 @@ public enum ActionSequence {
          .mouse(button: button, down: false, clickCount: count)]
     }
 
-    /// Custom text (BUG-08): each chunk is one text key down / up; newlines are Return taps;
-    /// the suffix key, if any, comes after the last chunk.
-    public static func text(_ segments: [ActionTextSegment], suffix: UInt16? = nil) -> [ActionEvent] {
+    /// Shift pressed, Return tapped with Shift held, Shift released: a line break in apps where
+    /// Return sends (FEAT-11). Shift is released in the same sequence, never left down.
+    public static func shiftReturn() -> [ActionEvent] {
+        [.key(code: ActionKeyCode.shift, down: true, modifiers: .shift)]
+            + keyTap(ActionKeyCode.returnKey, modifiers: .shift)
+            + [.key(code: ActionKeyCode.shift, down: false, modifiers: [])]
+    }
+
+    /// Custom text (BUG-08): each chunk is one text key down / up; newlines are Return taps, or
+    /// Shift+Return (FEAT-11); the suffix key, if any, comes after the last chunk and is never
+    /// affected by the newline mode.
+    public static func text(_ segments: [ActionTextSegment], suffix: UInt16? = nil,
+                            newline: TextNewlineMode = .return) -> [ActionEvent] {
         var events: [ActionEvent] = []
         for segment in segments {
             switch segment {
             case .chunk(let utf16):
                 events += [.text(utf16: utf16, down: true), .pause(textHold), .text(utf16: utf16, down: false)]
             case .newline:
-                events += keyTap(ActionKeyCode.returnKey)
+                events += newline == .shiftReturn ? shiftReturn() : keyTap(ActionKeyCode.returnKey)
             }
         }
         if let suffix = suffix { events += keyTap(suffix) }
