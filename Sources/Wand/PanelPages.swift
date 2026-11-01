@@ -142,8 +142,24 @@ final class PanelListView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         field.translatesAutoresizingMaskIntoConstraints = false
         cell.addSubview(field)
         cell.textField = field
+        // FEAT-10 (QA V2): the locked "System Volume" carries the diagram chip's lock.
+        var leading = cell.leadingAnchor
+        var inset: CGFloat = 4
+        if id == "single", label.locked, let lock = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 9, weight: .semibold)) {
+            let icon = NSImageView(image: lock)
+            icon.contentTintColor = WandColors.secondaryText
+            icon.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(icon)
+            NSLayoutConstraint.activate([
+                icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
+                icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            ])
+            leading = icon.trailingAnchor
+            inset = 4
+        }
         NSLayoutConstraint.activate([
-            field.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
+            field.leadingAnchor.constraint(equalTo: leading, constant: inset),
             field.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
         ])
         // FEAT-01: the purple "Hold" / "Repeat" tag follows the action title.
@@ -188,6 +204,9 @@ private final class ListCellView: NSTableCellView {
         didSet {
             textField?.textColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : restingColor
             for case let tag as HoldTagView in subviews { tag.isEmphasized = backgroundStyle == .emphasized }
+            for case let icon as NSImageView in subviews {
+                icon.contentTintColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : WandColors.secondaryText
+            }
         }
     }
 }

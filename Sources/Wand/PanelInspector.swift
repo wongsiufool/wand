@@ -30,7 +30,7 @@ extension MenuBarManager {
     func panelLabel(_ key: String) -> PanelDiagramView.Label {
         if PanelKeyName.isLocked(key) { return .init(single: tr("panel.select.fixed"), double: nil, isEmpty: false) }
         // FEAT-10: the volume keys adjust the Mac in every profile; their mappings are kept.
-        if isVolumeLocked(key) { return .init(single: tr("panel.volume.system"), double: nil, isEmpty: false, locked: true) }
+        if isVolumeLocked(key) { return .init(single: tr("volume.locked.chip"), double: nil, isEmpty: false, locked: true) }
         let single = mapping(for: .button(key))
         // FEAT-01: a held click has no double click (constraint 1): it is kept but not shown.
         let blocked = ActionHold.blocksDoubleClick(singleMode: triggerMode(for: .button(key)), singleAction: single)
@@ -162,8 +162,10 @@ final class PanelInspectorViewController: NSViewController {
         if manager.isVolumeLocked(key) {
             // FEAT-10: an explanation and the way back; no picker.
             let box = PanelGroupBox()
-            let inner = NSStackView(views: [label(tr("inspector.volume.locked"), size: 12, color: .secondaryLabelColor),
-                                            linkButton(tr("inspector.volume.useMappings"), action: #selector(useVolumeMappings))])
+            // QA V1: a title, a secondary body, and the way back (no confirmation).
+            let inner = NSStackView(views: [label(tr("volume.locked.title"), size: 13, weight: .semibold),
+                                            label(tr("volume.locked.body"), size: 12, color: WandColors.secondaryText),
+                                            linkButton(tr("volume.locked.revert"), action: #selector(useVolumeMappings))])
             inner.orientation = .vertical
             inner.alignment = .leading
             inner.spacing = 8
@@ -388,7 +390,8 @@ final class PanelInspectorViewController: NSViewController {
             let global = manager.globalItem(for: target)
             let globalTitle = global.action == .none ? tr("mapping.none")
                 : global.action.isModifierKey ? global.action.panelTitle : manager.displayTitle(for: global.action, target: target, item: global)
-            text = String(format: tr("profile.overridden"), profile, globalTitle)
+            // QA v2.6: the subtitle already names the profile; only the global value truncates.
+            text = String(format: tr("profile.overridden"), globalTitle)
             link = linkButton(tr("profile.revert"), action: trigger == .single ? #selector(revertSingle) : #selector(revertDouble))
             link.setAccessibilityLabel(String(format: tr("profile.revert.a11y"), tr(trigger == .single ? "trigger.single" : "trigger.double")))
             views.append(OverrideDotView())
