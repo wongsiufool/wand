@@ -469,19 +469,28 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
         learnButton.title = tr("panel.learnButton.active")
         helpLabel.stringValue = tr("panel.help.learning")
         window?.makeKey()
+        // NEW-11: the recorder decides when a shortcut is complete — not the first modifier.
+        let recorder = ShortcutRecorder()
         learningMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
             guard let self else { return event }
-            if event.type == .keyDown && event.keyCode == UInt16(kVK_Escape) {
+            let modifiers = Self.shortcutModifiers(event.modifierFlags)
+            let input: ShortcutRecorder.Event = event.type == .keyDown
+                ? .keyDown(keyCode: event.keyCode, modifiers: modifiers, isRepeat: event.isARepeat)
+                : .flagsChanged(keyCode: event.keyCode, modifiers: modifiers)
+            switch recorder.handle(input) {
+            case .pending:
+                return nil
+            case .cancelled:
                 self.stopLearning()
                 self.select(self.selection)
                 return nil
+            case .recorded(let recorded):
+                self.manager?.setLearnedShortcut(Self.learnedShortcut(recorded, event: event), for: target)
+                self.stopLearning()
+                self.select(self.selection)
+                self.canvas.refreshLabels()
+                return nil
             }
-            guard !event.isARepeat, let shortcut = self.shortcut(from: event) else { return nil }
-            self.manager?.setLearnedShortcut(shortcut, for: target)
-            self.stopLearning()
-            self.select(self.selection)
-            self.canvas.refreshLabels()
-            return nil
         }
     }
 
@@ -566,28 +575,38 @@ final class RemotePanelController: NSWindowController, NSWindowDelegate {
         learnButton.title = tr("panel.learnButton")
     }
 
-    private func shortcut(from event: NSEvent) -> LearnedShortcut? {
-        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+    private static func shortcutModifiers(_ flags: NSEvent.ModifierFlags) -> ShortcutModifiers {
+        let mods = flags.intersection(.deviceIndependentFlagsMask)
+        var result: ShortcutModifiers = []
+        if mods.contains(.control) { result.insert(.control) }
+        if mods.contains(.option) { result.insert(.option) }
+        if mods.contains(.shift) { result.insert(.shift) }
+        if mods.contains(.command) { result.insert(.command) }
+        if mods.contains(.function) { result.insert(.function) }
+        return result
+    }
+
+    /// The stored form (unchanged format): key code, CGEventFlags, label. `event` is the one
+    /// that completed the shortcut (the key's keyDown, or the lone modifier's release).
+    private static func learnedShortcut(_ shortcut: ShortcutRecorder.Shortcut, event: NSEvent) -> LearnedShortcut {
         var flags: CGEventFlags = []
         var parts: [String] = []
-        if mods.contains(.control) { flags.insert(.maskControl); parts.append("⌃") }
-        if mods.contains(.option)  { flags.insert(.maskAlternate); parts.append("⌥") }
-        if mods.contains(.shift)   { flags.insert(.maskShift); parts.append("⇧") }
-        if mods.contains(.command) { flags.insert(.maskCommand); parts.append("⌘") }
-        if mods.contains(.function) { flags.insert(.maskSecondaryFn); parts.append("Fn") }
+        if shortcut.modifiers.contains(.control) { flags.insert(.maskControl); parts.append("⌃") }
+        if shortcut.modifiers.contains(.option) { flags.insert(.maskAlternate); parts.append("⌥") }
+        if shortcut.modifiers.contains(.shift) { flags.insert(.maskShift); parts.append("⇧") }
+        if shortcut.modifiers.contains(.command) { flags.insert(.maskCommand); parts.append("⌘") }
+        if shortcut.modifiers.contains(.function) { flags.insert(.maskSecondaryFn); parts.append("Fn") }
 
-        if event.type == .flagsChanged {
-            guard !parts.isEmpty else { return nil }
-            let name = Self.specialKeyNames[event.keyCode] ?? parts.last ?? tr("key.modifier")
-            return LearnedShortcut(keyCode: event.keyCode, flagsRawValue: flags.rawValue, label: parts.dropLast().joined() + name)
+        if shortcut.isModifierOnly {
+            // Named by the physical key, so left and right stay distinct (Right Command).
+            let name = specialKeyNames[shortcut.keyCode] ?? parts.last ?? tr("key.modifier")
+            return LearnedShortcut(keyCode: shortcut.keyCode, flagsRawValue: flags.rawValue, label: name)
         }
-
-        guard event.type == .keyDown else { return nil }
-        let keyName = Self.specialKeyNames[event.keyCode]
+        let keyName = specialKeyNames[shortcut.keyCode]
             ?? event.charactersIgnoringModifiers?.uppercased()
-            ?? "Key \(event.keyCode)"
+            ?? "Key \(shortcut.keyCode)"
         parts.append(keyName)
-        return LearnedShortcut(keyCode: event.keyCode, flagsRawValue: flags.rawValue, label: parts.joined())
+        return LearnedShortcut(keyCode: shortcut.keyCode, flagsRawValue: flags.rawValue, label: parts.joined())
     }
 
     private static let specialKeyNames: [UInt16: String] = [

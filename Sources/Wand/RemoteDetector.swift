@@ -155,7 +155,9 @@ class RemoteDetector {
             productName: prop(kIOHIDProductKey),
             locationID: prop(kIOHIDLocationIDKey),
             serialNumber: prop(kIOHIDSerialNumberKey),
-            physicalDeviceUniqueID: prop(kIOHIDPhysicalDeviceUniqueIDKey)
+            physicalDeviceUniqueID: prop(kIOHIDPhysicalDeviceUniqueIDKey),
+            primaryUsagePage: prop(kIOHIDPrimaryUsagePageKey),
+            primaryUsage: prop(kIOHIDPrimaryUsageKey)
         )
         lifecycle.interfaceAdded(info, generation: generation)
     }

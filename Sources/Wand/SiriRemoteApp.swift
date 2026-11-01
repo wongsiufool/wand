@@ -133,6 +133,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         touchHandler?.isTapEnabled = { [weak menuBarManager] in
             menuBarManager?.tapToClickEnabled ?? true
         }
+        // BUG-02: the trackpad follows only the MT device of a connected remote's digitizer.
+        lifecycle.onRemoteDigitizersChanged = { [weak self] locations in
+            self?.touchHandler?.setRemoteDigitizerLocations(locations)
+        }
         touchHandler?.start()
         remoteInputHandler?.onButtonActivity = { [weak self] in
             self?.touchHandler?.tryReconnectTrackpad()
